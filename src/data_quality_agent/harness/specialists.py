@@ -94,6 +94,7 @@ class Observed:
 
     refs: set[str] = field(default_factory=set)
     tools: set[str] = field(default_factory=set)
+    tool_results: dict[str, dict[str, object]] = field(default_factory=dict)
     actions: set[str] = field(default_factory=set)
     pending_actions: set[str] = field(default_factory=set)
 

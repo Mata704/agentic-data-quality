@@ -23,6 +23,10 @@ limit and eligibility without exposing record contents or scheduling anything. D
 to test whether its policy allows it. The action rechecks the policy before scheduling.
 The current investigation report is a validated evidence handoff: its evidence_refs are valid to
 cite. Cite those refs or refs from your own successful tools; do not repeat calls just to get new refs.
+When validated source evidence is included in the task, use its exact system ID and status/freshness;
+do not guess a platform name or ask for an ID already present. You cannot query source status
+directly. If status evidence is missing, ask investigation to retrieve it for this run. The retry
+action resolves the canonical source ID from pipeline configuration and rechecks its policy itself.
 Use an action only when all its preconditions are supported by evidence; if the policy denies an
 action, do not repeat it and report the reason.
 After either action is scheduled, report decision=action_scheduled and its pending_action_ref;
@@ -46,6 +50,6 @@ TOOLS = (
     "get_relevant_memory",
     "preview_quarantine",
     *ACTIONS,
-    # Orders Platform (MCP); source status is useful only for failed-ingestion retries.
+    # Internal retry policy recheck; omitted from the model-facing bridge.
     "get_source_status",
 )

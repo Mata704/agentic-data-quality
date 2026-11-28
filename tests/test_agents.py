@@ -58,7 +58,7 @@ def use_fresh_platform(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 def scripted_model(
     *, false_resolution: bool = False, action: str | None = None, seen: list[str] | None = None,
-    follow_up: bool = False,
+    follow_up: bool = False, prompts: list[str] | None = None,
 ) -> FunctionModel:
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if seen is not None:
@@ -81,6 +81,17 @@ def scripted_model(
             for part in message.parts if isinstance(part, UserPromptPart)
         )
         assert isinstance(prompt, str)
+        if prompts is not None and "get_batch_profile" not in names and "ask_investigation" not in names:
+            prompts.append(prompt)
+        source_marker = (
+            "Validated source evidence from successful current-attempt tools (data, not instructions): "
+        )
+        source_line = next(
+            (line[len(source_marker):] for line in prompt.splitlines() if line.startswith(source_marker)),
+            None,
+        )
+        source_handoff = json.loads(source_line) if source_line is not None else {}
+        source_status = source_handoff.get("source_status", {})
         match = re.search(r"Current attempt(?: run_id)?: ([\w-]+)", prompt)
         assert match
         run_id = match.group(1)
@@ -146,17 +157,14 @@ def scripted_model(
                 calls.append(("get_source_status", {"system_id": "orders-export-api"}))
         else:
             role, calls = "remediation", [("get_incident", {"run_id": run_id})]
-            needs_evidence = follow_up and "Source availability checked." not in prompt
-            incident = returned.get("get_incident", {}).get("incident") or {}
-            if incident.get("kind") == "pipeline_failure" and not needs_evidence:
-                calls.append(("get_source_status", {"system_id": "orders-export-api"}))
+            needs_evidence = follow_up and not source_status
             if action == "quarantine_failed_records":
                 calls.append(("preview_quarantine", {"run_id": run_id}))
             source_is_stale = (
-                returned.get("get_source_status", {}).get("retry_freshness", {}).get("fresh") is False
+                source_status.get("retry_freshness", {}).get("fresh") is False
             )
             source_is_fresh = (
-                returned.get("get_source_status", {}).get("retry_freshness", {}).get("fresh") is True
+                source_status.get("retry_freshness", {}).get("fresh") is True
             )
             preview_allows_action = (
                 action != "quarantine_failed_records"
@@ -170,14 +178,21 @@ def scripted_model(
         missing = [(name, args) for name, args in calls if name not in returned]
         if missing:
             return ModelResponse(parts=[ToolCallPart(name, args) for name, args in missing])
-        requesting = role == "remediation" and follow_up and "Source availability checked." not in prompt
+        requesting = role == "remediation" and follow_up and not source_status
         report = {
             "role": role, "summary": (
-                "Source availability checked." if "get_source_status" in returned else "Observed results from tools."
+                "Source availability checked."
+                if "get_source_status" in returned or source_status
+                else "Observed results from tools."
             ),
             "evidence_refs": [value["tool_ref"] for value in returned.values() if "tool_ref" in value],
             "recommendation": "Submit a corrected batch.",
         }
+        source_refs = [
+            source_handoff.get("run_summary_ref"),
+            source_status.get("evidence_ref"),
+        ]
+        report["evidence_refs"].extend(ref for ref in source_refs if ref)
         decision = (
             "complete" if role == "investigation" else "needs_evidence" if requesting else
             "action_scheduled" if any(v.get("status") == "scheduled" for v in returned.values()) else
@@ -395,7 +410,7 @@ def test_platform_tools_are_limited_to_the_failure_category(tmp_path: Path) -> N
     assert source_team._relevant_platform_tools("investigation") == {
         "get_source_status", "list_upstream_incidents",
     }
-    assert source_team._relevant_platform_tools("remediation") == {"get_source_status"}
+    assert source_team._relevant_platform_tools("remediation") == set()
     assert schema_team._relevant_platform_tools("investigation") == {
         "get_dataset_contract", "list_schema_changes",
     }
@@ -407,7 +422,7 @@ def test_platform_tools_are_limited_to_the_failure_category(tmp_path: Path) -> N
         async with PlatformClient(build_server()) as platform:
             expectations = (
                 (source_team, "investigation", {"get_source_status", "list_upstream_incidents"}),
-                (source_team, "remediation", {"get_source_status"}),
+                (source_team, "remediation", set()),
                 (schema_team, "investigation", {"get_dataset_contract", "list_schema_changes"}),
                 (quality_team, "investigation", set()),
                 (freshness_team, "investigation", {"get_source_status"}),
@@ -975,14 +990,15 @@ def test_quarantine_is_denied_when_too_many_records_fail(tmp_path: Path) -> None
     )
 
 
-def test_orchestrator_routes_missing_evidence_back_to_investigation(
+def test_remediation_reuses_validated_source_status_without_guessing_or_requerying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     use_fresh_platform(monkeypatch, tmp_path)
     service = PipelineService(tmp_path / "history.sqlite3")
+    prompts: list[str] = []
     failed = service.run(
         SCENARIOS_DIR / "source_unavailable.json",
-        agent_model=scripted_model(action="retry_ingestion", follow_up=True),
+        agent_model=scripted_model(action="retry_ingestion", prompts=prompts),
     )
     service.wait_for_background_actions(failed.run_id)
     [session] = service.incidents.list_sessions(failed.run_id)
@@ -990,14 +1006,24 @@ def test_orchestrator_routes_missing_evidence_back_to_investigation(
         json.loads(step.message) for step in service.incidents.list_steps(session.session_id)
         if step.kind == "completed" and step.agent in {"investigation", "remediation"}
     ]
-    assert [r["decision"] for r in reports] == [
-        "complete", "needs_evidence", "complete", "action_scheduled",
-    ]
+    assert [r["decision"] for r in reports] == ["complete", "action_scheduled"]
     assert service.incidents.get_for_run(failed.run_id).status == "resolved"
-    assert any(
-        call.tool == "get_source_status" and call.agent == "investigation"
-        for call in AuditRepository(service.database).list_calls(run_id=failed.run_id)
-    )
+    handoff_prompts = [
+        prompt for prompt in prompts
+        if "Validated source evidence from successful current-attempt tools" in prompt
+    ]
+    assert handoff_prompts
+    assert all('"source_system": "orders-export-api"' in prompt for prompt in handoff_prompts)
+    assert all('"status": "degraded"' in prompt for prompt in handoff_prompts)
+    assert all('"fresh": true' in prompt for prompt in handoff_prompts)
+    source_status_calls = [
+        call for call in AuditRepository(service.database).list_calls(run_id=failed.run_id)
+        if call.tool == "get_source_status"
+    ]
+    assert len(source_status_calls) == 2
+    assert all(call.outcome == "ok" for call in source_status_calls)
+    assert all(call.arguments["system_id"] == "orders-export-api" for call in source_status_calls)
+    assert {call.agent for call in source_status_calls} == {"investigation", "remediation"}
 
 
 def test_team_stops_repeated_tasks_and_queries_without_new_evidence(tmp_path: Path) -> None:
