@@ -40,7 +40,6 @@ from data_quality_agent.simulator.models import (
     Scenario, StageName, StageStatus,
 )
 from data_quality_agent.tools import PlatformClient
-from data_quality_agent.tools.platform_client import RemoteToolError
 
 WAREHOUSE_FILENAME = "warehouse.sqlite3"
 _ACTION_WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="data-quality-action")
@@ -227,20 +226,28 @@ class PipelineService:
         pipeline = self._stored_pipeline(run_id)
         return pipeline.source_system if pipeline else None
 
-    def retry_ingestion(self, run_id: str, *, requested_by: str, source_status: str | None) -> dict[str, Any]:
-        incident, run, pipeline, scenario, detail = self._retry_context(run_id, source_status)
+    def retry_ingestion(
+        self, run_id: str, *, requested_by: str, source_status: str | None,
+        source_status_as_of: str | None,
+    ) -> dict[str, Any]:
+        incident, run, pipeline, scenario, detail = self._retry_context(
+            run_id, source_status, source_status_as_of,
+        )
         return self._action_attempt(
             incident.incident_id, run, pipeline, scenario, "retry_ingestion", requested_by,
-            detail=detail, request={"source_status": source_status},
+            detail=detail, request={
+                "source_status": source_status, "source_status_as_of": source_status_as_of,
+            },
         )
 
     def schedule_retry_ingestion(
-        self, run_id: str, *, requested_by: str, source_status: str | None, session_id: str | None,
+        self, run_id: str, *, requested_by: str, source_status: str | None,
+        source_status_as_of: str | None, session_id: str | None,
     ) -> dict[str, Any]:
-        incident, run, _, _, detail = self._retry_context(run_id, source_status)
+        incident, run, _, _, detail = self._retry_context(run_id, source_status, source_status_as_of)
         action_id = self.actions.claim(
             incident.incident_id, run.run_id, "retry_ingestion", requested_by,
-            request={"source_status": source_status},
+            request={"source_status": source_status, "source_status_as_of": source_status_as_of},
             detail="Retry agendado; à espera do resultado da ingestão.",
             session_id=session_id,
         )
@@ -255,13 +262,13 @@ class PipelineService:
         }
 
     def _retry_context(
-        self, run_id: str, source_status: str | None,
+        self, run_id: str, source_status: str | None, source_status_as_of: str | None,
     ) -> tuple[IncidentWorkflow, PipelineRun, PipelineDefinition, Scenario, str]:
         incident, run, pipeline = self._action_context(run_id)
         check_retry(
             incident_kind=run.incident.kind if run.incident else None, run=run, pipeline=pipeline,
             retries_done=self.actions.count_executed(incident.incident_id, "retry_ingestion"),
-            source_status=source_status,
+            source_status=source_status, source_status_as_of=source_status_as_of,
         )
         bundled = self._bundled_scenario(run.scenario_id)
         if bundled is None:
@@ -270,7 +277,10 @@ class PipelineService:
             fault for fault in bundled.faults
             if fault.kind not in (FaultKind.SOURCE_UNAVAILABLE, FaultKind.PIPELINE_FAILURE)
         ]})
-        detail = f"Ingestão repetida: a plataforma reporta a origem como '{source_status}'."
+        detail = (
+            f"Ingestão repetida: a plataforma reporta a origem como '{source_status}' "
+            f"(snapshot {source_status_as_of})."
+        )
         return incident, run, pipeline, scenario, detail
 
     def _quarantine_context(
@@ -419,11 +429,15 @@ class PipelineService:
             else:
                 incident, source, pipeline = self._action_context(action.source_run_id, allow_waiting=True)
                 source_status = action.request.get("source_status")
+                source_status_as_of = action.request.get("source_status_as_of")
                 check_retry(
                     incident_kind=source.incident.kind if source.incident else None,
                     run=source, pipeline=pipeline,
                     retries_done=self.actions.count_executed(incident.incident_id, "retry_ingestion"),
                     source_status=source_status if isinstance(source_status, str) else None,
+                    source_status_as_of=(
+                        source_status_as_of if isinstance(source_status_as_of, str) else None
+                    ),
                 )
                 bundled = self._bundled_scenario(source.scenario_id)
                 if bundled is None:
@@ -551,12 +565,16 @@ class PipelineService:
                     input_records = None
                     detail = "Resultado já persistido; ação retomada sem repetir a entrega."
                 else:
-                    source_status = self._current_source_status(source.run_id)
+                    source_status = action.request.get("source_status")
+                    source_status_as_of = action.request.get("source_status_as_of")
                     check_retry(
                         incident_kind=source.incident.kind if source.incident else None,
                         run=source, pipeline=pipeline,
                         retries_done=self.actions.count_executed(incident_id, "retry_ingestion"),
-                        source_status=source_status,
+                        source_status=source_status if isinstance(source_status, str) else None,
+                        source_status_as_of=(
+                            source_status_as_of if isinstance(source_status_as_of, str) else None
+                        ),
                     )
                     bundled = self._bundled_scenario(source.scenario_id)
                     if bundled is None:
@@ -600,22 +618,6 @@ class PipelineService:
                     incident_id, "analysis_failed", run_id=workflow.latest_run_id,
                 )
         return recovered
-
-    def _current_source_status(self, run_id: str) -> str | None:
-        system = self.source_system(run_id)
-        if system is None:
-            return None
-
-        async def read_status() -> str | None:
-            async with PlatformClient() as platform:
-                if "get_source_status" not in platform.pinned:
-                    return None
-                try:
-                    return (await platform.call("get_source_status", {"system_id": system})).get("status")
-                except RemoteToolError:
-                    return None
-
-        return asyncio.run(read_status())
 
     def recover_stale_investigation(self, incident_id: str) -> None:
         """Recover an abandoned session or prepare a fresh one from its checkpoint."""

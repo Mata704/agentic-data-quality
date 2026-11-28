@@ -32,8 +32,11 @@ from data_quality_agent.harness.telemetry import RecordedModel
 from data_quality_agent.harness.specialists import (
     COMMON_INSTRUCTIONS,
     AgentRole,
+    InvestigationReport,
     Observed,
-    SpecialistReport,
+    RemediationNeedsEvidence,
+    RemediationOutput,
+    SpecialistOutput,
     check_report,
 )
 from data_quality_agent.persistence.audit import AuditRepository
@@ -83,8 +86,8 @@ class AgentTeam:
         self.on_step = on_step
         self.usage = RunUsage()
         self.delegations = 0
-        self.reports: list[SpecialistReport] = []
-        self.current_reports: dict[AgentRole, SpecialistReport] = {}
+        self.reports: list[SpecialistOutput] = []
+        self.current_reports: dict[AgentRole, SpecialistOutput] = {}
         self.observed: dict[AgentRole, Observed] = {}
         self.tasks: set[tuple[str, str, str]] = set()
         self.evidence: set[str] = set()
@@ -130,7 +133,7 @@ class AgentTeam:
         if result.get("status") == "executed":
             self._moved_to(result)
 
-    def _build_specialist(self, role: AgentRole) -> Agent[None, SpecialistReport]:
+    def _build_specialist(self, role: AgentRole) -> Agent[None, SpecialistOutput]:
         harness = SPECIALISTS[role]
         gateway = ToolGateway(
             DataQualityTools(self.runs, author=role), AuditRepository(self.runs.database), role,
@@ -141,15 +144,16 @@ class AgentTeam:
         self.gateways[role] = gateway
         observed = Observed()
         self.observed[role] = observed
+        output_type = InvestigationReport if role == "investigation" else RemediationOutput
         agent = Agent(
-            self._recorded_model(role), output_type=SpecialistReport, name=role,
+            self._recorded_model(role), output_type=output_type, name=role,
             instructions=f"{harness.INSTRUCTIONS}\n{COMMON_INSTRUCTIONS}",
             tools=self._bridge(gateway, observed), retries=2,
             model_settings={"timeout": REQUEST_TIMEOUT_SECONDS},
         )
 
         @agent.output_validator
-        def validate(ctx: RunContext[None], report: SpecialistReport) -> SpecialistReport:
+        def validate(ctx: RunContext[None], report: SpecialistOutput) -> SpecialistOutput:
             problem = check_report(role, report, observed)
             if problem is not None:
                 self._validation_retry(role, problem)
@@ -203,7 +207,7 @@ class AgentTeam:
             ))
         return selected
 
-    async def ask(self, role: AgentRole, task: str) -> SpecialistReport:
+    async def ask(self, role: AgentRole, task: str) -> SpecialistOutput:
         if self.pending_action is not None:
             self._block(role, "An automatic action is running; stop delegating and report the pending action.")
         self.delegations += 1
@@ -231,7 +235,11 @@ class AgentTeam:
         observed.refs.clear()
         observed.tools.clear()
         observed.actions.clear()
+        observed.pending_actions.clear()
         if role == "remediation":
+            investigation = self.current_reports.get("investigation")
+            if isinstance(investigation, InvestigationReport):
+                observed.refs.update(investigation.evidence_refs)
             self.gateways[role].session.action_pause_reason = None
         context = "\n".join(
             report.model_dump_json(exclude_defaults=True) for report in self.current_reports.values()
@@ -251,7 +259,9 @@ class AgentTeam:
         self.reports.append(result.output)
         self.current_reports[role] = result.output
         self.pending_question = (
-            result.output.follow_up_question if result.output.decision == "needs_evidence" else None
+            result.output.follow_up_question
+            if isinstance(result.output, RemediationNeedsEvidence)
+            else None
         )
         self.no_progress = (
             0 if self.run_id != previous_run or len(self.evidence) > evidence_count else self.no_progress + 1
@@ -281,7 +291,7 @@ class AgentTeam:
             return outcome
 
         def delegation(role: AgentRole) -> Tool[None]:
-            async def ask(task: str) -> SpecialistReport:
+            async def ask(task: str) -> SpecialistOutput:
                 return await self.ask(role, task)
 
             return Tool(

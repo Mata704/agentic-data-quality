@@ -14,10 +14,12 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from data_quality_agent.harness.policies import PolicyDenied, plan_quarantine
+from data_quality_agent.persistence.incidents import IncidentRepository
 from data_quality_agent.persistence.memory import MemoryRepository
 from data_quality_agent.persistence.models import RunSummary
 from data_quality_agent.persistence.repository import RunRepository
-from data_quality_agent.simulator.models import EventKind, LogLevel, PipelineDefinition, StageName
+from data_quality_agent.simulator.models import EventKind, LogLevel, PipelineDefinition, RuleKind, StageName
 from data_quality_agent.tools.runbooks import RunbookLibrary
 
 MAX_ROW_INDEXES = 20
@@ -32,6 +34,7 @@ class DataQualityTools:
         self, runs: RunRepository, runbooks: RunbookLibrary | None = None, *, author: str = "system",
     ) -> None:
         self.runs = runs
+        self.incidents = IncidentRepository(runs.database)
         self.runbooks = runbooks or RunbookLibrary()
         self.author = author
 
@@ -135,11 +138,12 @@ class DataQualityTools:
         }
 
     def get_incident(self, run_id: str) -> dict[str, Any]:
-        """The incident opened by a run, if any: kind, status, summary and failed rules."""
+        """The run's incident and the current workflow state, which may advance across attempts."""
         self._summary(run_id)
         incident = self.runs.get_incident(run_id)
         if incident is None:
-            return {"run_id": run_id, "incident": None}
+            return {"run_id": run_id, "incident": None, "workflow": None}
+        workflow = self.incidents.get_for_run(run_id)
         return {
             "run_id": run_id,
             "incident": {
@@ -150,6 +154,15 @@ class DataQualityTools:
                 "failed_rule_ids": incident.failed_rule_ids,
                 "opened_at": incident.opened_at.isoformat(),
             },
+            "workflow": (
+                {
+                    "incident_id": workflow.incident_id,
+                    "latest_run_id": workflow.latest_run_id,
+                    "status": workflow.status,
+                    "updated_at": workflow.updated_at.isoformat(),
+                }
+                if workflow is not None else None
+            ),
         }
 
     def get_delivery_status(self, run_id: str) -> dict[str, Any]:
@@ -259,6 +272,62 @@ class DataQualityTools:
             "failed": findings,
         }
 
+    def preview_quarantine(self, run_id: str) -> dict[str, Any]:
+        """Check quarantine eligibility and counts without exposing record contents or scheduling an action."""
+        summary = self._summary(run_id)
+        run = self.runs.get_run(run_id)
+        if run is None:
+            raise ToolInputError(f"Unknown run '{run_id}'.")
+        workflow = self.incidents.get_for_run(run_id)
+        if workflow is None:
+            return {"run_id": run_id, "eligible": False, "reason": "The run does not belong to an incident."}
+        if workflow.latest_run_id != run_id:
+            return {
+                "run_id": run_id,
+                "eligible": False,
+                "reason": "Only the latest attempt of the incident can be remediated.",
+            }
+        if workflow.status != "investigating":
+            return {
+                "run_id": run_id,
+                "eligible": False,
+                "workflow_status": workflow.status,
+                "reason": "Quarantine is only available during an active investigation.",
+            }
+        pipeline = self._pipeline(summary)
+        try:
+            positions = plan_quarantine(run=run, pipeline=pipeline)
+        except PolicyDenied as error:
+            return {
+                "run_id": run_id,
+                "eligible": False,
+                "workflow_status": workflow.status,
+                "reason": str(error),
+            }
+        total = len(run.input_records)
+        held = [
+            {"position": index, "rule_ids": rule_ids}
+            for index, rule_ids in sorted(positions.items())
+        ]
+        unique_rule_ids = {
+            rule.rule_id for rule in pipeline.rules if rule.kind == RuleKind.UNIQUE
+        }
+        has_duplicates = any(unique_rule_ids.intersection(item["rule_ids"]) for item in held)
+        return {
+            "run_id": run_id,
+            "eligible": True,
+            "workflow_status": workflow.status,
+            "row_count": total,
+            "held_count": len(held),
+            "quarantine_fraction": len(held) / total if total else 0,
+            "limit": pipeline.remediation.max_quarantine_fraction,
+            "records_remaining": total - len(held),
+            "positions": held,
+            "duplicate_classification": "exact_copies_verified" if has_duplicates else "not_applicable",
+            "disposition": "held_for_review",
+            "action_rechecks_policy": True,
+        }
+
     def get_batch_profile(self, run_id: str) -> dict[str, Any]:
         """Column profile of the batch checked by the quality gate: presence, nulls, distinct
         values and value types per column, without returning the records."""
@@ -298,11 +367,19 @@ class DataQualityTools:
             return self._runbook_result(self.runbooks.for_incident_kind(incident.kind), f"incident '{incident.kind}'")
         rules = {rule.rule_id: rule for rule in self._pipeline(summary).rules}
         applicable = []
+        runbooks = {}
         for failed in incident.failed_rule_ids:
             runbook = self.runbooks.for_rule_kind(rules[failed].kind.value) if failed in rules else None
             applicable.append({"rule_id": failed, "runbook": runbook.title if runbook else None})
-        return {"run_id": run_id, "applicable": applicable,
-                "detail": "Call find_runbook again with a rule_id to load one runbook."}
+            if runbook is not None:
+                runbooks[runbook.runbook_id] = {
+                    "ref": runbook.ref,
+                    "id": runbook.runbook_id,
+                    "title": runbook.title,
+                    "version": runbook.version,
+                    "procedure": runbook.body,
+                }
+        return {"run_id": run_id, "applicable": applicable, "runbooks": list(runbooks.values())}
 
     # Helpers ---------------------------------------------------------------------------------
 

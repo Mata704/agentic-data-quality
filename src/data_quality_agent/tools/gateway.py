@@ -8,6 +8,7 @@ The external MCP server is never written to.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -19,12 +20,38 @@ from data_quality_agent.harness.hooks import (
     after_tool,
     before_tool,
 )
-from data_quality_agent.harness.policies import PolicyDenied
+from data_quality_agent.harness.policies import PolicyDenied, source_status_freshness
 from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.tools.actions import RemediationActions
 from data_quality_agent.tools.catalog import AGENTS, CATALOG, ToolSpec
 from data_quality_agent.tools.data_tools import DataQualityTools, ToolInputError
 from data_quality_agent.tools.platform_client import PlatformClient, RemoteToolError
+
+MAX_AUDIT_DETAIL_CHARS = 4_000
+MAX_AUDIT_LIST_ITEMS = 20
+_AUDIT_FIELDS = frozenset({
+    "run_id", "pipeline_id", "pipeline_version", "source_system", "source_dataset", "status",
+    "quality_status", "record_count", "delay_minutes", "stages", "stage", "started_at",
+    "finished_at", "missing_columns", "unexpected_columns", "has_incident", "incident", "workflow",
+    "latest_run_id", "updated_at", "kind", "failed_rule_ids", "ref", "tool_ref", "action", "action_id",
+    "previous_run_id", "new_run_id", "pipeline_status", "records_delivered", "source_status", "rule_id",
+    "rule_name", "severity", "field", "affected_rows", "row_indexes", "runbook", "runbooks",
+    "applicable", "id", "title", "version", "eligible", "reason", "row_count", "held_count",
+    "quarantine_fraction", "limit", "records_remaining", "positions", "position", "rule_ids",
+    "disposition", "duplicate_classification", "status_as_of", "retry_freshness", "fresh",
+    "age_seconds", "max_age_seconds", "system_id", "contract_version", "delivery_schedule",
+    "freshness_sla_minutes", "expected_daily_rows_min", "columns", "column", "name", "type",
+    "nullable", "allowed_values", "changes", "change_id", "change_type", "announced_at",
+    "effective_from", "matching", "truncated", "lines", "time", "level", "baseline_run_id",
+    "record_counts", "columns_added", "columns_removed", "expected_columns", "runs", "minimum", "maximum",
+    "minimum_count", "maximum_delay_minutes", "types", "null_count", "distinct_values",
+    "present_in_rows", "expected", "rules", "disabled_general_rules", "origin",
+    "adjustment_reason", "refreshed_at",
+})
+_AUDIT_PRIMITIVE_LISTS = frozenset({
+    "missing_columns", "unexpected_columns", "failed_rule_ids", "row_indexes", "rule_ids",
+    "allowed_values", "columns_added", "columns_removed", "expected_columns",
+})
 
 
 class ToolGateway:
@@ -80,9 +107,17 @@ class ToolGateway:
             self._record(name, spec, arguments, "error", f"{type(error).__name__}: {error}", started)
             return {"error": f"Tool '{name}' failed with an internal error; report it instead of retrying."}
 
+        if spec.source == "mcp" and name == "get_source_status" and "error" not in result:
+            result = {
+                **result,
+                "retry_freshness": source_status_freshness(
+                    result.get("status_as_of") if isinstance(result.get("status_as_of"), str) else None,
+                ),
+            }
         result = after_tool(spec, result)
         outcome = "error" if "error" in result else "ok"
-        call_id = self._record(name, spec, arguments, outcome, result.get("error", ""), started)
+        detail = result.get("error", "") if outcome == "error" else _audit_detail(result)
+        call_id = self._record(name, spec, arguments, outcome, detail, started)
         return {**result, "tool_ref": f"tool:{call_id}"} if outcome == "ok" else result
 
     async def _execute(self, spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -114,3 +149,37 @@ class ToolGateway:
 def _validation_message(error: ValidationError) -> str:
     problems = [f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in error.errors()]
     return "Invalid arguments: " + "; ".join(problems)
+
+
+def _audit_detail(result: dict[str, Any]) -> str:
+    """Keep useful tool evidence in audit logs without storing free text or record values."""
+    snapshot = _audit_value(result)
+    if not snapshot:
+        return ""
+    encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, default=str)
+    if len(encoded) <= MAX_AUDIT_DETAIL_CHARS:
+        return encoded
+    return json.dumps({
+        "audit_capture": "truncated",
+        "top_level_fields": sorted(snapshot),
+    }, ensure_ascii=False)
+
+
+def _audit_value(value: Any, key: str | None = None) -> Any:
+    if isinstance(value, dict):
+        return {
+            item_key: _audit_value(item, item_key)
+            for item_key, item in value.items()
+            if item_key in _AUDIT_FIELDS
+        }
+    if isinstance(value, (list, tuple)):
+        items = list(value)[:MAX_AUDIT_LIST_ITEMS]
+        if key in _AUDIT_PRIMITIVE_LISTS:
+            return [item for item in items if isinstance(item, (str, int, float, bool)) or item is None]
+        return [
+            projected for item in items
+            if isinstance(item, dict) and (projected := _audit_value(item))
+        ]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return None

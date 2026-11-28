@@ -78,6 +78,7 @@ CATALOG: dict[str, ToolSpec] = {
         _local("find_runbook"),
         # Local actions, checked by harness/policies.py.
         _action("retry_ingestion"),
+        _local("preview_quarantine"),
         _action("quarantine_failed_records"),
         # MCP: the Orders Platform, owned by the producing team.
         _mcp("get_dataset_contract"),

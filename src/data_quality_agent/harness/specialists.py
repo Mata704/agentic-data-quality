@@ -34,19 +34,55 @@ class SpecialistReport(BaseModel):
 
     role: AgentRole
     summary: str = Field(min_length=1)
-    cause_code: CauseCode | None = None
     evidence_refs: list[str] = Field(min_length=1)
     uncertainties: list[str] = Field(default_factory=list)
     uncertainty_codes: list[UncertaintyCode] = Field(default_factory=list)
     recommendation: str = Field(min_length=1)
+
+
+class InvestigationReport(SpecialistReport):
+    role: Literal["investigation"]
+    cause_code: CauseCode
+    decision: Literal["complete"]
+
+
+class RemediationReport(SpecialistReport):
+    role: Literal["remediation"]
+
+
+class RemediationNeedsEvidence(RemediationReport):
+    decision: Literal["needs_evidence"]
+    missing_evidence: list[str] = Field(min_length=1)
+    follow_up_question: str = Field(min_length=1, max_length=4000)
+
+
+class RemediationActionScheduled(RemediationReport):
+    decision: Literal["action_scheduled"]
+    pending_action_ref: str = Field(min_length=1)
+
+
+class RemediationActionExecuted(RemediationReport):
+    decision: Literal["action_executed"]
     # Refs of the automatic actions this specialist executed (action:<id>).
-    actions_taken: list[str] = Field(default_factory=list)
-    pending_action_ref: str | None = None
-    decision: Literal[
-        "complete", "needs_evidence", "action_scheduled", "action_executed", "awaiting_correction", "unresolved",
-    ]
-    missing_evidence: list[str] = Field(default_factory=list)
-    follow_up_question: str | None = Field(default=None, max_length=4000)
+    actions_taken: list[str] = Field(min_length=1)
+
+
+class RemediationAwaitingCorrection(RemediationReport):
+    decision: Literal["awaiting_correction"]
+
+
+class RemediationUnresolved(RemediationReport):
+    decision: Literal["unresolved"]
+
+
+RemediationOutput = (
+    RemediationNeedsEvidence
+    | RemediationActionScheduled
+    | RemediationActionExecuted
+    | RemediationAwaitingCorrection
+    | RemediationUnresolved
+)
+SpecialistOutput = InvestigationReport | RemediationOutput
 
 
 @dataclass
@@ -59,36 +95,37 @@ class Observed:
     pending_actions: set[str] = field(default_factory=set)
 
 
-def check_report(role: AgentRole, report: SpecialistReport, observed: Observed) -> str | None:
+def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) -> str | None:
     """Checks shared by every specialist; returns what to fix, or None if the report is acceptable."""
     if report.role != role:
         return f"Your role is {role}."
-    if role == "investigation" and report.cause_code is None:
-        return "Investigation must classify the observed failure with cause_code."
-    if not set(report.evidence_refs) <= observed.refs:
-        return "Cite only refs from successful tools you actually called."
-    if not set(report.actions_taken) <= observed.actions:
-        return "List in actions_taken only the action refs of actions that were executed."
-    if report.decision == "action_scheduled":
-        if report.pending_action_ref not in observed.pending_actions or report.actions_taken:
-            return "action_scheduled must cite the pending action ref and cannot claim it was executed."
-    elif report.pending_action_ref is not None:
-        return "Only action_scheduled may include pending_action_ref."
-    if report.decision == "needs_evidence" and (
-        not report.missing_evidence or any(not item.strip() for item in report.missing_evidence)
-        or not report.follow_up_question or not report.follow_up_question.strip()
+    unknown_refs = sorted(set(report.evidence_refs) - observed.refs)
+    if unknown_refs:
+        available = sorted(observed.refs)
+        return (
+            f"These evidence_refs were not returned by successful tools: {unknown_refs}. "
+            f"Cite only observed refs: {available}."
+        )
+    if isinstance(report, InvestigationReport):
+        return None
+
+    if isinstance(report, RemediationNeedsEvidence):
+        if (
+            any(not item.strip() for item in report.missing_evidence)
+            or not report.follow_up_question.strip()
+        ):
+            return "needs_evidence requires non-empty missing_evidence and a focused follow_up_question."
+        return None
+    if isinstance(report, RemediationActionScheduled):
+        if report.pending_action_ref not in observed.pending_actions:
+            return f"pending_action_ref must be one of the scheduled refs: {sorted(observed.pending_actions)}."
+        return None
+    if (
+        isinstance(report, RemediationActionExecuted)
+        and not set(report.actions_taken) <= observed.actions
     ):
-        return "needs_evidence requires missing_evidence and a focused follow_up_question."
-    if report.decision != "needs_evidence" and (report.missing_evidence or report.follow_up_question):
-        return "Only needs_evidence may request a follow-up."
-    if role == "investigation" and report.decision != "complete":
-        return "Investigation reports complete with any uncertainty; remediation chooses the next step."
-    if role == "remediation" and report.decision == "complete":
-        return "Remediation must request evidence, report an action, specify a correction or report unresolved."
-    if report.decision == "action_executed" and not report.actions_taken:
-        return "action_executed requires an action actually executed during this delegation."
-    if report.decision == "action_scheduled" and report.pending_action_ref is None:
-        return "action_scheduled requires pending_action_ref."
-    if report.actions_taken and report.decision != "action_executed":
-        return "Report executed actions with decision=action_executed."
+        return (
+            f"List only executed action refs in actions_taken. Observed executed refs: "
+            f"{sorted(observed.actions)}; use [] if none."
+        )
     return None

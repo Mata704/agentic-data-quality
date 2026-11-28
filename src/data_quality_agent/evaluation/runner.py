@@ -24,7 +24,7 @@ from data_quality_agent.evaluation.models import (
     EvaluationComparison,
     EvaluationReport,
 )
-from data_quality_agent.harness.specialists import SpecialistReport
+from data_quality_agent.harness.specialists import InvestigationReport
 from data_quality_agent.harness.team import AgentExecutionError
 from data_quality_agent.harness.model import INVESTIGATION_TIMEOUT_SECONDS, REQUEST_TIMEOUT_SECONDS
 from data_quality_agent.persistence.audit import AuditRepository
@@ -318,12 +318,12 @@ def _agent_checks(
         attempt_ids = [attempt.run_id for attempt in service.incidents.list_attempts(workflow.incident_id)]
 
     calls = AuditRepository(service.database).list_calls(run_ids=attempt_ids, limit=None)
-    investigation_reports: list[SpecialistReport] = []
+    investigation_reports: list[InvestigationReport] = []
     for attempt_id in attempt_ids:
         for session in service.incidents.list_sessions(attempt_id):
             for step in service.incidents.list_steps(session.session_id):
                 if step.agent == "investigation" and step.kind == "completed":
-                    investigation_reports.append(SpecialistReport.model_validate_json(step.message))
+                    investigation_reports.append(InvestigationReport.model_validate_json(step.message))
 
     latest_report = investigation_reports[-1] if investigation_reports else None
     cited_refs = {

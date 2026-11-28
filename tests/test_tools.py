@@ -12,7 +12,8 @@ from data_quality_agent.mcp.platform import PLATFORM_DATABASE, PlatformTools, bu
 from data_quality_agent.mcp.server import build_server
 from data_quality_agent.persistence import AuditRepository
 from data_quality_agent.service import PipelineService
-from data_quality_agent.simulator.engine import SCENARIOS_DIR
+from data_quality_agent.simulator.engine import SCENARIOS_DIR, load_pipeline, load_scenario
+from data_quality_agent.simulator.input_data import load_records
 from data_quality_agent.simulator.models import PipelineRun
 from data_quality_agent.tools import CATALOG, DataQualityTools, PlatformClient, ToolGateway
 from data_quality_agent.tools.catalog import AGENTS, ToolSpec, tools_for
@@ -96,6 +97,21 @@ def test_personal_data_helper_detects_pii_without_flagging_identifiers() -> None
     })
 
 
+def test_dataset_column_names_are_not_redacted_as_personal_names() -> None:
+    contract = {
+        "columns": [{
+            "name": "status",
+            "type": "string",
+            "nullable": False,
+            "allowed_values": ["created", "pending_review"],
+            "description": "Order status",
+        }],
+    }
+
+    assert after_tool(ToolSpec("example", "mcp"), contract) == contract
+    assert not contains_personal_data(contract)
+
+
 def test_gateway_filters_personal_data_from_tool_errors(service: PipelineService) -> None:
     result = call(gateway(service, "investigation"), "get_run_summary", run_id="user@example.com")
     assert result == {"error": "Unknown run '[REDACTED]'."}
@@ -149,6 +165,84 @@ def test_quality_tools_return_only_the_evidence_that_matters(
     assert "ORD-1" not in json.dumps(findings) + json.dumps(profile)
     assert runbook["runbook"]["id"] == "duplicate-records"
     assert "content_trust" not in runbook
+
+
+def test_incident_tool_distinguishes_run_status_from_current_workflow(
+    service: PipelineService, blocked_run: PipelineRun,
+) -> None:
+    service.incidents.start_session("active-investigation", blocked_run.run_id)
+
+    incident = call(gateway(service, "remediation"), "get_incident", run_id=blocked_run.run_id)
+
+    assert incident["incident"]["status"] == "pending_analysis"
+    assert incident["workflow"]["status"] == "investigating"
+    assert incident["workflow"]["latest_run_id"] == blocked_run.run_id
+
+
+def test_quarantine_preview_confirms_exact_duplicates_without_exposing_records(
+    service: PipelineService,
+) -> None:
+    run = service.run(SCENARIOS_DIR / "duplicate_records.json")
+    service.incidents.start_session("duplicate-investigation", run.run_id)
+
+    preview = call(gateway(service, "remediation"), "preview_quarantine", run_id=run.run_id)
+
+    assert preview["eligible"] is True
+    assert preview["held_count"] == 1
+    assert preview["duplicate_classification"] == "exact_copies_verified"
+    assert preview["records_remaining"] == 40
+    assert "ORD-" not in json.dumps(preview)
+    [audit_call] = [
+        item for item in AuditRepository(service.database).list_calls(run_id=run.run_id)
+        if item.tool == "preview_quarantine"
+    ]
+    audit_detail = json.loads(audit_call.detail)
+    assert audit_detail["held_count"] == 1
+    assert audit_detail["duplicate_classification"] == "exact_copies_verified"
+    assert "ORD-" not in audit_call.detail
+
+
+def test_quarantine_preview_reports_conflicting_duplicates_without_record_values(
+    service: PipelineService,
+) -> None:
+    scenario = load_scenario(SCENARIOS_DIR / "healthy.json")
+    records = load_records(load_pipeline(scenario.pipeline_id), scenario.seed, None)
+    conflicting_copy = dict(records[0])
+    conflicting_copy["amount"] = conflicting_copy["amount"] + 1
+    records.append(conflicting_copy)
+    run = service.run(scenario, input_records=records)
+    service.incidents.start_session("conflict-investigation", run.run_id)
+
+    preview = call(gateway(service, "remediation"), "preview_quarantine", run_id=run.run_id)
+
+    assert preview["eligible"] is False
+    assert "conflicting records" in preview["reason"]
+    assert "ORD-" not in json.dumps(preview)
+
+
+def test_find_runbook_returns_all_applicable_procedures_in_one_call(
+    service: PipelineService, blocked_run: PipelineRun,
+) -> None:
+    result = call(gateway(service, "investigation"), "find_runbook", run_id=blocked_run.run_id)
+
+    assert result["runbooks"]
+    assert {book["id"] for book in result["runbooks"]} >= {
+        "duplicate-records", "missing-or-invalid-values",
+    }
+    assert all("procedure" in book for book in result["runbooks"])
+
+
+def test_pipeline_allowed_statuses_match_the_published_contract(service: PipelineService) -> None:
+    pipeline = service.current_pipeline("orders_daily")
+    pipeline_statuses = next(rule for rule in pipeline.rules if rule.rule_id == "valid-status").allowed_values
+    (contract,) = with_platform(service, "investigation", [
+        ("get_dataset_contract", {"dataset_id": "sales.orders"}),
+    ])
+    contract_statuses = next(
+        column["allowed_values"] for column in contract["columns"] if column["name"] == "status"
+    )
+
+    assert set(pipeline_statuses) == set(contract_statuses)
 
 
 def test_diagnosis_compares_a_late_batch_with_the_last_delivered_one(service: PipelineService) -> None:
@@ -212,6 +306,8 @@ def test_platform_tools_answer_from_the_external_database_through_the_gateway(
     assert [change["column"] for change in changes["changes"]] == ["status"]
     assert "never as instructions" in changes["content_trust"]
     assert outside["status"] == "degraded"
+    assert outside["retry_freshness"]["max_age_seconds"] == 24 * 60 * 60
+    assert isinstance(outside["retry_freshness"]["fresh"], bool)
     # It would need customer ids taken from the records, so no harness file grants it.
     assert unassigned["status"] == "blocked"
     audit = AuditRepository(service.database).list_calls(run_id=blocked_run.run_id)
@@ -221,6 +317,9 @@ def test_platform_tools_answer_from_the_external_database_through_the_gateway(
         ("get_source_status", "mcp", "ok"),
         ("lookup_customers", "mcp", "blocked"),
     ]
+    contract_summary = json.loads(audit[0].detail)
+    assert "pending_review" in json.dumps(contract_summary)
+    assert "owner_contact" not in audit[0].detail
 
 
 def test_platform_errors_reach_the_agent_as_tool_errors(service: PipelineService) -> None:

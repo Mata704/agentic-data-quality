@@ -91,7 +91,11 @@ def after_tool(spec: ToolSpec, result: dict[str, Any]) -> dict[str, Any]:
 
 def _redact_pii(value: Any, key: str | None = None) -> Any:
     if isinstance(value, dict):
-        return {item_key: _redact_pii(item, item_key) for item_key, item in value.items()}
+        is_column = _is_dataset_column(value)
+        return {
+            item_key: item if is_column and item_key == "name" else _redact_pii(item, item_key)
+            for item_key, item in value.items()
+        }
     if isinstance(value, list):
         if _is_sensitive_key(key):
             return [PII_REDACTION for _ in value]
@@ -111,8 +115,13 @@ def _redact_pii(value: Any, key: str | None = None) -> Any:
 def contains_personal_data(value: Any) -> bool:
     """Return whether a value contains an email, phone number, or Portuguese NIF-like value."""
     if isinstance(value, dict):
+        is_column = _is_dataset_column(value)
         return any(
-            (_is_sensitive_key(item_key) and item not in (None, "", [], {}))
+            (
+                _is_sensitive_key(item_key)
+                and not (is_column and item_key == "name")
+                and item not in (None, "", [], {})
+            )
             or (not _is_identifier_key(item_key) and contains_personal_data(item))
             for item_key, item in value.items()
         )
@@ -169,6 +178,10 @@ def _is_sensitive_key(key: str | None) -> bool:
                       "nome_cliente", "nome_completo", "nome_contacto", "nome_contato"}:
         return True
     return bool(_SENSITIVE_KEY.search(normalized))
+
+
+def _is_dataset_column(value: dict[str, Any]) -> bool:
+    return {"name", "type", "allowed_values"}.issubset(value)
 
 
 def _has_numeric_context(value: str, position: int) -> bool:

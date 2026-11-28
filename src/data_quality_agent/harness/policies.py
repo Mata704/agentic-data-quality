@@ -7,6 +7,7 @@ Whatever an action does, the new attempt goes through every quality rule again b
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from data_quality_agent.simulator.models import (
@@ -20,6 +21,7 @@ from data_quality_agent.simulator.models import (
 
 # Source states, as reported by the producing team on the Orders Platform, in which a retry may run.
 AVAILABLE_SOURCE_STATUSES = frozenset({"operational", "degraded"})
+MAX_SOURCE_STATUS_AGE = timedelta(hours=24)
 # Rules about the batch as a whole: holding records back cannot fix them.
 BATCH_LEVEL_RULES = frozenset({RuleKind.MIN_ROWS, RuleKind.FRESHNESS})
 
@@ -30,9 +32,9 @@ class PolicyDenied(Exception):
 
 def check_retry(
     *, incident_kind: str | None, run: PipelineRun, pipeline: PipelineDefinition,
-    retries_done: int, source_status: str | None,
+    retries_done: int, source_status: str | None, source_status_as_of: str | None,
 ) -> None:
-    """Retry a failed ingestion only when the source is reported available and within the budget."""
+    """Retry only from an available source snapshot no more than 24 hours old."""
     if incident_kind != "pipeline_failure" or run.pipeline_status != PipelineStatus.FAILED:
         raise PolicyDenied("A retry applies only to a failed pipeline run, not to data that failed the rules.")
     allowed = pipeline.remediation.max_automatic_retries
@@ -42,6 +44,52 @@ def check_retry(
         raise PolicyDenied("The source status could not be read from the Orders Platform.")
     if source_status not in AVAILABLE_SOURCE_STATUSES:
         raise PolicyDenied(f"The Orders Platform reports the source as '{source_status}'; wait until it is available.")
+    freshness = source_status_freshness(source_status_as_of)
+    if not freshness["fresh"]:
+        raise PolicyDenied(f"The source status snapshot is not fresh enough to retry: {freshness['reason']}")
+
+
+def source_status_freshness(
+    status_as_of: str | None, *, now: datetime | None = None,
+) -> dict[str, Any]:
+    """Assess whether a source snapshot is recent enough for an automatic retry."""
+    if status_as_of is None:
+        return {
+            "fresh": False,
+            "age_seconds": None,
+            "max_age_seconds": int(MAX_SOURCE_STATUS_AGE.total_seconds()),
+            "reason": "snapshot timestamp is missing",
+        }
+    try:
+        timestamp = datetime.fromisoformat(status_as_of.replace("Z", "+00:00"))
+    except ValueError:
+        return {
+            "fresh": False,
+            "age_seconds": None,
+            "max_age_seconds": int(MAX_SOURCE_STATUS_AGE.total_seconds()),
+            "reason": "snapshot timestamp is invalid",
+        }
+    if timestamp.tzinfo is None:
+        return {
+            "fresh": False,
+            "age_seconds": None,
+            "max_age_seconds": int(MAX_SOURCE_STATUS_AGE.total_seconds()),
+            "reason": "snapshot timestamp has no timezone",
+        }
+    current_time = now or datetime.now(timezone.utc)
+    age_seconds = (current_time.astimezone(timezone.utc) - timestamp.astimezone(timezone.utc)).total_seconds()
+    fresh = 0 <= age_seconds <= MAX_SOURCE_STATUS_AGE.total_seconds()
+    reason = (
+        "snapshot is in the future" if age_seconds < 0 else
+        "snapshot is older than 24 hours" if not fresh else
+        "snapshot is recent"
+    )
+    return {
+        "fresh": fresh,
+        "age_seconds": round(age_seconds, 1),
+        "max_age_seconds": int(MAX_SOURCE_STATUS_AGE.total_seconds()),
+        "reason": reason,
+    }
 
 
 def plan_quarantine(*, run: PipelineRun, pipeline: PipelineDefinition) -> dict[int, list[str]]:
@@ -71,6 +119,8 @@ def plan_quarantine(*, run: PipelineRun, pipeline: PipelineDefinition) -> dict[i
                     )
         for index in finding.row_indexes:
             positions.setdefault(index, []).append(finding.rule_id)
+    if not positions:
+        raise PolicyDenied("No failed row-level records are available to quarantine.")
     total = len(run.records)
     if not total or len(positions) / total > limit:
         raise PolicyDenied(

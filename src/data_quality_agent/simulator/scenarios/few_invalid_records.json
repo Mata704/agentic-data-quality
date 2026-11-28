@@ -5,6 +5,6 @@
   "seed": 61,
   "faults": [
     {"kind": "set_value", "row_index": 7, "field": "amount", "value": -5.0},
-    {"kind": "set_value", "row_index": 12, "field": "status", "value": "pending_review"}
+    {"kind": "set_value", "row_index": 12, "field": "status", "value": "unknown_status"}
   ]
 }

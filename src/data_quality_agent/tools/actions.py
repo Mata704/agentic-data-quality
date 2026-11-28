@@ -13,10 +13,14 @@ from typing import Any, Protocol
 class ActionExecutor(Protocol):
     def source_system(self, run_id: str) -> str | None: ...
 
-    def retry_ingestion(self, run_id: str, *, requested_by: str, source_status: str | None) -> dict[str, Any]: ...
+    def retry_ingestion(
+        self, run_id: str, *, requested_by: str, source_status: str | None,
+        source_status_as_of: str | None,
+    ) -> dict[str, Any]: ...
 
     def schedule_retry_ingestion(
-        self, run_id: str, *, requested_by: str, source_status: str | None, session_id: str | None,
+        self, run_id: str, *, requested_by: str, source_status: str | None,
+        source_status_as_of: str | None, session_id: str | None,
     ) -> dict[str, Any]: ...
 
     def quarantine_failed_records(self, run_id: str, *, requested_by: str) -> dict[str, Any]: ...
@@ -49,10 +53,11 @@ class RemediationActions:
         """Schedule a retry only for a failed pipeline run when its source is operational or degraded
         and the retry budget remains. Never use this for a quality-blocked batch. Returns immediately;
         the team resumes when the result is available."""
-        status = await self._source_status(run_id)
+        status, status_as_of = await self._source_status(run_id)
         return self._done(
             self.executor.schedule_retry_ingestion(
-                run_id, requested_by=self.requested_by, source_status=status, session_id=self.session_id,
+                run_id, requested_by=self.requested_by, source_status=status,
+                source_status_as_of=status_as_of, session_id=self.session_id,
             ),
         )
 
@@ -66,15 +71,19 @@ class RemediationActions:
             run_id, requested_by=self.requested_by, session_id=self.session_id,
         ))
 
-    async def _source_status(self, run_id: str) -> str | None:
+    async def _source_status(self, run_id: str) -> tuple[str | None, str | None]:
         system = self.executor.source_system(run_id)
         if system is None or self._source_status_reader is None:
-            return None
+            return None, None
         result = await self._source_status_reader(system)
         if "error" in result or result.get("status") == "blocked":
-            return None
+            return None, None
         status = result.get("status")
-        return status if isinstance(status, str) else None
+        status_as_of = result.get("status_as_of")
+        return (
+            status if isinstance(status, str) else None,
+            status_as_of if isinstance(status_as_of, str) else None,
+        )
 
     def _done(self, result: dict[str, Any]) -> dict[str, Any]:
         if self.on_action_result is not None:

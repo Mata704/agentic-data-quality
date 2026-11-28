@@ -20,13 +20,13 @@
       "required_findings": [],
       "agent": {
         "cause_code": "source_failure",
-        "required_evidence_tools": ["get_run_summary"],
-        "uncertainty_codes": [],
-        "incident_status": "resolved",
-        "expected_action": "retry_ingestion",
-        "expected_action_requests": ["retry_ingestion"],
-        "output_count": 40,
-        "required_roles": ["investigation", "remediation", "verification"]
+        "required_evidence_tools": ["get_run_summary", "get_source_status"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "unresolved",
+        "expected_action": null,
+        "expected_action_requests": [],
+        "output_count": 0,
+        "required_roles": ["investigation", "remediation"]
       }
     },
     {
@@ -40,7 +40,7 @@
       "agent": {
         "cause_code": "schema_contract_mismatch",
         "required_evidence_tools": ["get_quality_findings", "get_dataset_contract"],
-        "uncertainty_codes": [],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
         "incident_status": "awaiting_correction",
         "expected_action": null,
         "expected_action_requests": [],

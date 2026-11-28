@@ -1,9 +1,10 @@
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from data_quality_agent.harness.policies import PolicyDenied, check_retry
+from data_quality_agent.harness.policies import PolicyDenied, check_retry, source_status_freshness
 from data_quality_agent.persistence.database import Database, MIGRATIONS
 from data_quality_agent.service import PipelineService
 from data_quality_agent.simulator.engine import SCENARIOS_DIR
@@ -44,17 +45,35 @@ def investigating(service: PipelineService, scenario: str) -> str:
 def test_retry_runs_only_when_the_source_is_available_and_once_per_attempt(tmp_path: Path) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     run = service.run(SCENARIOS_DIR / "source_unavailable.json")
+    fresh_snapshot = datetime.now(timezone.utc).isoformat()
     with pytest.raises(PolicyDenied, match="investigation"):
-        service.retry_ingestion(run.run_id, requested_by="test", source_status="operational")
+        service.retry_ingestion(
+            run.run_id, requested_by="test", source_status="operational",
+            source_status_as_of=fresh_snapshot,
+        )
 
     service.incidents.start_session("session", run.run_id)
     with pytest.raises(PolicyDenied, match="'down'"):
-        service.retry_ingestion(run.run_id, requested_by="test", source_status="down")
-    result = service.retry_ingestion(run.run_id, requested_by="test", source_status="operational")
+        service.retry_ingestion(
+            run.run_id, requested_by="test", source_status="down",
+            source_status_as_of=fresh_snapshot,
+        )
+    with pytest.raises(PolicyDenied, match="older than 24 hours"):
+        service.retry_ingestion(
+            run.run_id, requested_by="test", source_status="operational",
+            source_status_as_of=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+        )
+    result = service.retry_ingestion(
+        run.run_id, requested_by="test", source_status="operational",
+        source_status_as_of=fresh_snapshot,
+    )
     assert (result["status"], result["pipeline_status"], result["records_delivered"]) == ("executed", "succeeded", 40)
     assert "records" not in result
     with pytest.raises(PolicyDenied, match="latest attempt"):
-        service.retry_ingestion(run.run_id, requested_by="test", source_status="operational")
+        service.retry_ingestion(
+            run.run_id, requested_by="test", source_status="operational",
+            source_status_as_of=fresh_snapshot,
+        )
 
 
 def test_retry_budget_and_kind_come_from_the_pipeline_policy(tmp_path: Path) -> None:
@@ -62,12 +81,23 @@ def test_retry_budget_and_kind_come_from_the_pipeline_policy(tmp_path: Path) -> 
     run_id = investigating(service, "source_unavailable.json")
     run = service.runs.get_run(run_id)
     pipeline = service._stored_pipeline(run_id)
+    assert run is not None and pipeline is not None
+    fresh_snapshot = datetime.now(timezone.utc).isoformat()
     with pytest.raises(PolicyDenied, match="2 automatic retries"):
         check_retry(incident_kind="pipeline_failure", run=run, pipeline=pipeline, retries_done=2,
-                    source_status="operational")
+                    source_status="operational", source_status_as_of=fresh_snapshot)
     with pytest.raises(PolicyDenied, match="failed pipeline run"):
         check_retry(incident_kind="data_quality", run=run, pipeline=pipeline, retries_done=0,
-                    source_status="operational")
+                    source_status="operational", source_status_as_of=fresh_snapshot)
+
+
+def test_source_status_freshness_rejects_missing_future_and_old_snapshots() -> None:
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+
+    assert source_status_freshness("2026-11-28T11:00:00+00:00", now=now)["fresh"] is True
+    assert source_status_freshness("2026-11-15T06:00:00+00:00", now=now)["fresh"] is False
+    assert source_status_freshness("2026-11-29T12:00:00+00:00", now=now)["fresh"] is False
+    assert source_status_freshness(None, now=now)["fresh"] is False
 
 
 def test_quarantine_cannot_fix_batch_level_rules(tmp_path: Path) -> None:
@@ -145,7 +175,10 @@ def test_interrupted_action_recovery_reuses_the_same_run_and_delivery(tmp_path: 
     service.incidents.start_session("interrupted", source_id)
     action_id = service.actions.claim(
         source_id, source_id, "retry_ingestion", "remediation",
-        request={"source_status": "operational"},
+        request={
+            "source_status": "operational",
+            "source_status_as_of": datetime.now(timezone.utc).isoformat(),
+        },
     )
     with pytest.raises(PolicyDenied, match="still active"):
         service.recover_interrupted_actions(source_id)

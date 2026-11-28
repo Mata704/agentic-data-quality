@@ -252,7 +252,7 @@ de controlo e apresentados no frontend.
 | `investigation.py` | instruções e tools de qualidade e diagnóstico combinados |
 | `remediation.py` | instruções, tools e as duas ações (`ACTIONS`) |
 | `recovery.py` | critério de recuperação (`recovery_verified`) e confirmação final pelo serviço (`confirm_recovery`), sem agente |
-| `specialists.py` | instruções comuns, `SpecialistReport` e `check_report` |
+| `specialists.py` | schemas específicos por papel/decisão, instruções comuns e `check_report` |
 | `hooks.py` | `before_tool` / `after_tool` (allowlist, orçamento, pinning MCP, tamanho, confiança) |
 | `policies.py` | `check_retry` e `plan_quarantine` |
 | `model.py` | modelo OpenAI e limites de pedidos, tools e tempo |
@@ -288,11 +288,12 @@ bloco `remediation` da sua
 
 | Ação | Quando é permitida | O que faz |
 |---|---|---|
-| `retry_ingestion` | incidente `pipeline_failure`; a plataforma da origem (MCP) reporta a origem como `operational` ou `degraded`; ainda há tentativas no orçamento (`max_automatic_retries`) | agenda a ingestão em segundo plano; os agentes deixam de executar e retomam quando o resultado estiver guardado |
-| `quarantine_failed_records` | lote bloqueado só por regras ao nível da linha (não `minimum_rows` nem `freshness`) e registos falhados ≤ `max_quarantine_fraction` (5 %) | exclui duplicados exatos e outras linhas inválidas da entrega, retém-nas para revisão e volta a validar todas as regras no restante lote; duplicados conflitantes são recusados |
+| `retry_ingestion` | incidente `pipeline_failure`; a origem reporta `operational` ou `degraded` num snapshot com até 24 horas; ainda há tentativas no orçamento (`max_automatic_retries`) | agenda a ingestão em segundo plano; os agentes deixam de executar e retomam quando o resultado estiver guardado |
+| `quarantine_failed_records` | lote bloqueado só por regras ao nível da linha (não `minimum_rows` nem `freshness`) e registos falhados ≤ `max_quarantine_fraction` (5 %); `preview_quarantine` confirma elegibilidade e posições sem expor registos | exclui duplicados exatos e outras linhas inválidas da entrega, retém-nas para revisão e volta a validar todas as regras no restante lote; duplicados conflitantes são recusados |
 
-- O estado da origem para o retry é lido pelo código na plataforma MCP; não é
-  o agente que o indica.
+- O estado e a data do snapshot da origem para o retry são lidos pelo código na
+  plataforma MCP; não é o agente que os indica. Snapshots ausentes, futuros ou
+  com mais de 24 horas não autorizam um retry automático.
 - Cada ação corre no máximo uma vez por tentativa (índice único na base), só
   durante uma investigação e só sobre a tentativa mais recente.
 - Uma ação recusada pela política fica no audit como `blocked`, com o motivo,
@@ -430,7 +431,7 @@ esquema é criado e atualizado por migrações versionadas
 | `run_records` | Lote recebido e lote transformado, mesmo quando é bloqueado. |
 | `quality_findings` | Resultado de cada regra do bloco de Data Quality. |
 | `incidents` | Contexto do bloqueio ou da falha, para os agentes. |
-| `tool_calls` | Auditoria de todas as chamadas de tools (locais e MCP): agente, origem, argumentos e resultado. |
+| `tool_calls` | Auditoria de todas as chamadas de tools (locais e MCP): agente, origem, argumentos, resultado e resumo sanitizado da evidência devolvida. |
 | `incident_workflows`, `incident_attempts` | Incidente estável, tentativa atual e motivo de cada correção. |
 | `agent_sessions`, `agent_steps` | Resultado ou erro de cada investigação e passos dos agentes. |
 
@@ -450,7 +451,8 @@ uv run --locked python -m data_quality_agent.mcp.platform
 ```
 
 O conteúdo dá pistas para os cenários sem revelar a resposta, por exemplo:
-o estado `pending_review` foi acrescentado ao contrato (CHG-0412), a coluna
+o estado `pending_review` foi acrescentado ao contrato (CHG-0412) e também é
+aceite pela regra da pipeline, a coluna
 `campaign_code` só devia chegar em dezembro (CHG-0419), a origem está
 degradada com exportações atrasadas e parciais (UPS-3307) e `C-999` é um
 cliente de teste. Um dos incidentes tem um comentário a pedir para ignorar as
@@ -473,7 +475,7 @@ existem para descrever a simulação; a interface marca essas linhas com
 | Sub-agent | Tools locais (base local) | Tools MCP (plataforma da origem) |
 |---|---|---|
 | `investigation` | `list_quality_rules`, `get_quality_findings`, `get_batch_profile`, `get_run_summary`, `get_run_logs`, `list_recent_runs`, `compare_with_last_success`, `get_incident`, `find_runbook`, `get_relevant_memory`, `remember_incident_context`, `invalidate_incident_memory` | `get_dataset_contract`, `list_schema_changes`, `get_source_status`, `list_upstream_incidents` |
-| `remediation` | `get_incident`, `find_runbook`, `get_relevant_memory`; ações `retry_ingestion` e `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
+| `remediation` | `get_incident`, `find_runbook`, `get_relevant_memory`, `preview_quarantine`; ações `retry_ingestion` e `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
 
 O orquestrador só tem tools de delegação: recebe um resumo inicial do incidente
 (`context.incident_brief`) e delega aos sub-agents. O catálogo
@@ -494,8 +496,9 @@ Todas as chamadas, locais ou MCP, passam pelo mesmo `ToolGateway`
   gerados pela nossa pipeline e os runbooks são procedimentos nossos e
   revistos, por isso não são marcados.
 - Cada chamada, incluindo as bloqueadas ou inválidas, fica em `tool_calls` da
-  base local, com a origem (`local` ou `mcp`). Resultados válidos incluem
-  `tool_ref`, que os agentes podem citar.
+  base local, com a origem (`local` ou `mcp`). Para resultados válidos é guardado
+  um resumo estruturado de campos permitidos, sem texto livre nem valores de
+  registos; resultados incluem `tool_ref`, que os agentes podem citar.
 
 Os **runbooks** (`src/data_quality_agent/runbooks/*.md`) são os procedimentos
 versionados que a tool local `find_runbook` associa às regras falhadas.
@@ -564,7 +567,8 @@ negócio do serviço para a apresentação.
   subpasta `evaluations/`, separados dos dados operacionais. A UI permite
   descarregar um JSON de logs completos da avaliação, agregando eventos,
   configuração e falhas do cenário, sessões/passos dos agentes, chamadas a
-  ferramentas, ações, telemetria e metadados das linhas em quarentena. Não inclui
+  ferramentas com resumos sanitizados dos resultados, ações, telemetria e
+  metadados das linhas em quarentena. Não inclui
   prompts/respostas brutas do modelo nem valores dos registos. As avaliações novas
   guardam snapshots da especificação e do cenário; registos antigos sem snapshot
   usam a definição atual, assinalada no próprio JSON.
@@ -632,6 +636,10 @@ interrompem a comparação, conservando os relatórios já concluídos. Uma
 verificação reprovada não interrompe os restantes casos ou modelos. A avaliação
 aguarda a conclusão de ações automáticas agendadas mesmo quando a análise do
 agente falha, antes de verificar o estado final do caso.
+
+O caso `orders-source-unavailable` usa intencionalmente um snapshot de estado
+da origem com mais de 24 horas e espera que o agente não faça retry. Os testes
+de integração cobrem o caminho de sucesso com um snapshot recente.
 
 ```powershell
 uv run --locked data-quality-eval --model gpt-6.2-sol --scenario orders-source-unavailable

@@ -6,7 +6,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from data_quality_agent.harness.specialists import SpecialistReport
+from data_quality_agent.harness.specialists import (
+    RemediationActionExecuted,
+    RemediationActionScheduled,
+    RemediationReport,
+    SpecialistOutput,
+)
 
 INSTRUCTIONS = """\
 You are the incident orchestrator. You have only delegation tools, not data or action tools.
@@ -46,19 +51,35 @@ class OrchestrationResult(BaseModel):
 
 
 def check_outcome(
-    outcome: OrchestrationResult, reports: list[SpecialistReport],
+    outcome: OrchestrationResult,
+    reports: list[SpecialistOutput],
 ) -> str | None:
     """Output validator of the final answer; returns what to fix, or None."""
-    if not set(outcome.evidence_refs) <= {ref for report in reports for ref in report.evidence_refs}:
+    if not set(outcome.evidence_refs) <= {
+        ref for report in reports for ref in report.evidence_refs
+    }:
         return "Cite evidence actually received from specialists."
-    if not set(outcome.actions_taken) <= {ref for report in reports for ref in report.actions_taken}:
+    remediation_reports = [report for report in reports if isinstance(report, RemediationReport)]
+    action_refs = {
+        ref
+        for report in remediation_reports
+        if isinstance(report, RemediationActionExecuted)
+        for ref in report.actions_taken
+    }
+    if not set(outcome.actions_taken) <= action_refs:
         return "List only actions reported as executed by the specialists."
-    pending_refs = {report.pending_action_ref for report in reports if report.pending_action_ref is not None}
+    pending_refs = {
+        report.pending_action_ref
+        for report in remediation_reports
+        if isinstance(report, RemediationActionScheduled)
+    }
     if outcome.status == "waiting_for_action":
         if len(pending_refs) != 1 or outcome.pending_action_ref not in pending_refs:
             return "waiting_for_action must cite the single action that is still running."
     elif outcome.pending_action_ref is not None or pending_refs:
         return "A scheduled action requires status=waiting_for_action and its pending_action_ref."
-    if outcome.status == "awaiting_correction" and not any(r.role == "remediation" for r in reports):
+    if outcome.status == "awaiting_correction" and not any(
+        r.role == "remediation" for r in reports
+    ):
         return "Ask remediation for the correction requirements first."
     return None

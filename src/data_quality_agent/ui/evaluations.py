@@ -191,7 +191,8 @@ def _build_evaluation_logs(
         "cases": cases,
         "notice": (
             "Inclui a especificação e configuração do cenário, resultados, etapas, findings, incidentes, "
-            "ações, chamadas às ferramentas, passos dos agentes e telemetria disponíveis. Não inclui "
+            "ações, chamadas às ferramentas com resumos sanitizados dos resultados, passos dos agentes "
+            "e telemetria disponíveis. Não inclui "
             "prompts/respostas brutas do modelo nem valores dos registos em quarentena; estes últimos "
             "são representados por posição, regras, estado e ligações a duplicados exatos. Cenários antigos "
             "sem snapshot guardado usam a definição atual, assinalada em scenario_context_source."

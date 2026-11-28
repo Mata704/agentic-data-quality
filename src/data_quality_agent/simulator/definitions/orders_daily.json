@@ -51,7 +51,7 @@
       "kind": "allowed_values",
       "severity": "medium",
       "field": "status",
-      "allowed_values": ["created", "settled", "cancelled"]
+      "allowed_values": ["created", "settled", "cancelled", "pending_review"]
     },
     {
       "rule_id": "known-customer",
