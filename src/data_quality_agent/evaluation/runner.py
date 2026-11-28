@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Iterable, Literal
+from typing import Literal
 from uuid import uuid4
 
 from pydantic_ai.models import Model
@@ -57,6 +58,7 @@ def evaluate_cases(
     split: Literal["all", "development", "held_out"] = "all",
     workdir: str | Path | None = None,
     stop_on_error: bool = False,
+    on_progress: Callable[[str], None] | None = None,
 ) -> EvaluationReport:
     if with_agents and model is None:
         raise ValueError("An agent model is required when agent evaluation is enabled.")
@@ -79,13 +81,14 @@ def evaluate_cases(
         with TemporaryDirectory(prefix="data-quality-eval-") as temporary:
             results = _evaluate(
                 cases, Path(temporary), with_agents=with_agents, model=model, retain=False,
-                stop_on_error=stop_on_error,
+                stop_on_error=stop_on_error, on_progress=on_progress,
             )
     else:
         root = Path(workdir) / f"evaluation-{uuid4().hex}"
         root.mkdir(parents=True, exist_ok=False)
         results = _evaluate(
             cases, root, with_agents=with_agents, model=model, retain=True, stop_on_error=stop_on_error,
+            on_progress=on_progress,
         )
     return EvaluationReport(
         mode="agents" if with_agents else "deterministic",
@@ -102,23 +105,38 @@ def evaluate_cases(
 def evaluate_comparison(
     models: list[str], *, scenario_ids: Iterable[str] | None = None,
     split: Literal["all", "development", "held_out"] = "all", workdir: str | Path | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> EvaluationComparison:
     if not 1 <= len(models) <= 3 or len(set(models)) != len(models):
         raise ValueError("Seleciona entre um e três modelos distintos.")
     started = datetime.now(timezone.utc)
     reports: list[EvaluationReport] = []
     error = None
-    for model in models:
+    for model_index, model in enumerate(models, start=1):
+        model_name = model.removeprefix("openai:")
+        if on_progress is not None:
+            on_progress(f"Modelo {model_index}/{len(models)}: {model_name}")
+
+        def report_case_progress(message: str) -> None:
+            if on_progress is not None:
+                on_progress(f"{model_name} · {message}")
+
         try:
             report = evaluate_cases(
                 with_agents=True, model=model, scenario_ids=scenario_ids, split=split,
-                workdir=workdir, stop_on_error=True,
+                workdir=workdir, stop_on_error=True, on_progress=report_case_progress,
             )
         except (OSError, ValueError, sqlite3.Error) as exc:
             error = f"{model}: {exc}"
             break
         reports.append(report)
-        failed_execution = next((result for result in report.results if result.error_type), None)
+        failed_execution = next(
+            (
+                result for result in report.results
+                if result.error_type not in (None, AgentExecutionError.__name__)
+            ),
+            None,
+        )
         if failed_execution is not None:
             error = f"{model} · {failed_execution.scenario_id}: {failed_execution.error_message or failed_execution.error_type}"
             break
@@ -136,9 +154,12 @@ def _evaluate(
     model: Model | str | None,
     retain: bool,
     stop_on_error: bool,
+    on_progress: Callable[[str], None] | None,
 ) -> list[EvaluationCaseResult]:
     results = []
-    for case in cases:
+    for case_index, case in enumerate(cases, start=1):
+        if on_progress is not None:
+            on_progress(f"Cenário {case_index}/{len(cases)}: {case.scenario_id}")
         started = perf_counter()
         service = PipelineService(
             workdir / case.scenario_id / "control.sqlite3",
@@ -148,6 +169,7 @@ def _evaluate(
         control_database = str(service.database.path.resolve()) if retain else None
         error_type = None
         error_message = None
+        agent_execution_failed = False
         try:
             run = service.run(scenario_path, agent_model=model if with_agents and case.agent else None)
             if with_agents and run.incident is not None:
@@ -156,6 +178,8 @@ def _evaluate(
                     service.wait_for_background_actions(workflow.incident_id)
             run_id = run.run_id
         except AgentExecutionError as error:
+            # A model failure is a failed case, not a failure of the evaluation harness.
+            agent_execution_failed = True
             error_type = type(error).__name__
             error_message = str(error)
             run_id = error.run_id
@@ -171,7 +195,7 @@ def _evaluate(
                 duration_ms=(perf_counter() - started) * 1000, control_database=control_database,
                 model_calls=TelemetryRepository(service.database).list_calls(),
             ))
-            if stop_on_error:
+            if stop_on_error and not agent_execution_failed:
                 break
             continue
 
@@ -227,7 +251,7 @@ def _evaluate(
             duration_ms=(perf_counter() - started) * 1000, control_database=control_database,
             model_calls=TelemetryRepository(service.database).list_calls(),
         ))
-        if stop_on_error and error_type:
+        if stop_on_error and error_type and not agent_execution_failed:
             break
     return results
 

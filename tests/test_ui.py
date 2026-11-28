@@ -258,25 +258,53 @@ def test_ui_runs_evaluations_and_loads_persisted_history(
     database = ui_database
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.radio(key="workspace_page").set_value("Avaliação").run()
+    assert app.multiselect(key="evaluation_models").options == [
+        "gpt-4.1-mini", "gpt-6-luna", "gpt-6.2-sol",
+    ]
     app.multiselect(key="evaluation_cases").set_value(["healthy-orders"])
-    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-4.1"])
+    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-6-luna"])
     app.text_input(key="evaluation_custom_models").set_value("my-custom-model")
     app.button(key="execute_evaluation").click().run()
 
     assert not app.exception
+    assert app.status[0].label == "Avaliação concluída."
+    assert app.status[0].state == "complete"
     [evaluation] = EvaluationRepository(Database(database)).list_reports()
     assert [item.model_name for item in evaluation[1].reports] == [
-        "openai:gpt-4.1-mini", "openai:gpt-4.1", "openai:my-custom-model",
+        "openai:gpt-4.1-mini", "openai:gpt-6-luna", "openai:my-custom-model",
     ]
     assert all(item.passed_cases == 1 for item in evaluation[1].reports)
     assert not any(widget.key == "evaluation_agents" for widget in app.checkbox)
     assert RunRepository(Database(database)).list_runs() == []
     assert any("Timeline" in markdown.value for markdown in app.markdown)
 
+    previous_id = evaluation[0]
+    app.button(key="execute_evaluation").click().run()
+    reports = EvaluationRepository(Database(database)).list_reports()
+    assert len(reports) == 2
+    assert app.selectbox(key="selected_evaluation").value == reports[0][0]
+    assert reports[0][0] != previous_id
+    assert previous_id in {evaluation_id for evaluation_id, _ in reports}
+
     fresh = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     fresh.radio(key="workspace_page").set_value("Avaliação").run()
     assert not fresh.exception
-    assert fresh.selectbox(key="selected_evaluation").value == evaluation[0]
+    assert fresh.selectbox(key="selected_evaluation").value == reports[0][0]
+
+
+def test_ui_hides_execution_button_while_evaluation_is_active(
+    ui_database: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.radio(key="workspace_page").set_value("Avaliação").run()
+    app.session_state["active_evaluation_job"] = object()
+    monkeypatch.setattr("data_quality_agent.ui.evaluations._show_evaluation_progress", lambda job: None)
+
+    app.run()
+
+    assert not app.exception
+    assert not any(button.key == "execute_evaluation" for button in app.button)
+    assert any("em curso em segundo plano" in item.value for item in app.info)
 
 
 def test_ui_rejects_more_than_three_evaluation_models(
@@ -285,7 +313,7 @@ def test_ui_rejects_more_than_three_evaluation_models(
     monkeypatch.setattr("data_quality_agent.ui.evaluations.configured_model", lambda name: f"openai:{name}")
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.radio(key="workspace_page").set_value("Avaliação").run()
-    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-4.1", "gpt-4.1-nano"])
+    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-6-luna", "gpt-6.2-sol"])
     app.text_input(key="evaluation_custom_models").set_value("extra-model")
     app.button(key="execute_evaluation").click().run()
     assert any("três modelos" in error.value for error in app.error)

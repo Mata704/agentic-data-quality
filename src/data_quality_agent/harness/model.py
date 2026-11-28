@@ -6,10 +6,10 @@ import re
 from dotenv import load_dotenv
 
 DEFAULT_MODEL = "gpt-4.1-mini"
-SUGGESTED_MODELS = (DEFAULT_MODEL, "gpt-4.1", "gpt-4.1-nano")
+SUGGESTED_MODELS = (DEFAULT_MODEL, "gpt-6-luna", "gpt-6.2-sol")
 # Limits shared by the whole team in one investigation.
-REQUEST_TIMEOUT_SECONDS = 30
-INVESTIGATION_TIMEOUT_SECONDS = 120
+REQUEST_TIMEOUT_SECONDS = 60
+INVESTIGATION_TIMEOUT_SECONDS = 240
 MAX_MODEL_REQUESTS = 40
 MAX_TOOL_CALLS = 80
 

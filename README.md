@@ -194,9 +194,12 @@ memória curta com evidência e validade.
 
 Os agentes usam `OPENAI_API_KEY` no ambiente ou num `.env` local (o do projeto
 ou o do repositório). Escolhe o modelo na interface ou com `--model` no CLI;
-`OPENAI_MODEL` já não é usado. O modelo predefinido é `gpt-4.1-mini`; também
-podes escolher `gpt-4.1`, `gpt-4.1-nano` ou indicar outro identificador OpenAI.
-A disponibilidade depende da conta. Nunca coloques uma chave nos ficheiros versionados.
+`OPENAI_MODEL` já não é usado. O modelo predefinido é `gpt-4.1-mini`; as
+alternativas sugeridas são `gpt-6-luna` (mais económico, para tarefas focadas)
+e `gpt-6.2-sol` (mais capaz, equilibrado em custo). Também podes indicar outro
+identificador OpenAI. A disponibilidade depende da conta e os custos dependem
+dos tokens consumidos; consulta os [preços atuais da API OpenAI](https://developers.openai.com/api/docs/pricing).
+Nunca coloques uma chave nos ficheiros versionados.
 
 ```powershell
 uv run --locked data-quality-sim --agents --model gpt-4.1-mini --scenario .\src\data_quality_agent\simulator\scenarios\quality_issues.json
@@ -553,8 +556,11 @@ negócio do serviço para a apresentação.
   nota com responsável declarado e motivo, mas não permite criar notas.
   Dados e métricas das tentativas automáticas também ficam em secções expansíveis.
 - **Avaliação:** seleção de casos e de um a três modelos, com agentes; compara
-  aprovação, verificações, duração, tokens e logs por caso. Relatórios ficam
-  na base de controlo; os SQLite dos casos ficam numa
+  aprovação, verificações, duração, tokens e logs por caso. Durante a execução,
+  a UI indica o modelo e cenário em curso, oculta o resultado anterior e apresenta
+  o estado final. O histórico anterior é preservado. Falhas dos agentes contam
+  como casos reprovados, sem interromper os restantes. Relatórios ficam na base
+  de controlo; os SQLite dos casos ficam numa
   subpasta `evaluations/`, separados dos dados operacionais.
 - **Observabilidade:** totais por modelo de todas as execuções da base de
   controlo e acesso aos logs das execuções selecionadas. O consumo de avaliações
@@ -607,16 +613,18 @@ Executa os seis cenários versionados com agentes, usando por omissão
 ```powershell
 uv run --locked data-quality-eval
 uv run --locked data-quality-eval --split development --model gpt-4.1-mini
-uv run --locked data-quality-eval --split held_out --model gpt-4.1-mini --model gpt-4.1
+uv run --locked data-quality-eval --split held_out --model gpt-6-luna --model gpt-6.2-sol
 ```
 
 Cada modelo é executado nos mesmos cenários e em bases isoladas. Escolhe um a
 três modelos, repetindo `--model`; podes indicar um identificador personalizado.
-A comparação para num erro de execução, conservando os resultados já obtidos.
-Uma verificação reprovada não interrompe os restantes casos ou modelos.
+Falhas da execução do agente são registadas como casos reprovados, sem
+interromper os restantes casos/modelos. Erros de configuração ou infraestrutura
+interrompem a comparação, conservando os relatórios já concluídos. Uma
+verificação reprovada não interrompe os restantes casos ou modelos.
 
 ```powershell
-uv run --locked data-quality-eval --model gpt-4.1-nano --scenario orders-source-unavailable
+uv run --locked data-quality-eval --model gpt-6.2-sol --scenario orders-source-unavailable
 ```
 
 Além dos estados e quantidades, a avaliação verifica o código de causa, as tools citadas como

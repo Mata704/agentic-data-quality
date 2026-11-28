@@ -1,5 +1,8 @@
 """Launch evaluations, retain their history and inspect each case without polluting live runs."""
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from queue import Empty, Queue
 import sqlite3
 from pathlib import Path
 
@@ -10,9 +13,81 @@ from data_quality_agent.evaluation.models import EvaluationComparison, Evaluatio
 from data_quality_agent.evaluation.runner import evaluate_comparison
 from data_quality_agent.evaluation.storage import EvaluationRepository
 from data_quality_agent.harness.model import DEFAULT_MODEL, SUGGESTED_MODELS, configured_model
+from data_quality_agent.persistence.database import Database
 from data_quality_agent.service import PipelineService
 from data_quality_agent.ui.observability import _tokens, incident_run_ids, render_agents, render_logs, render_usage
 from data_quality_agent.ui.view_model import format_duration
+
+_EVALUATION_JOB_KEY = "active_evaluation_job"
+_EVALUATION_STATUS_KEY = "evaluation_status"
+_HIDE_PREVIOUS_EVALUATION_KEY = "hide_previous_evaluation"
+_EVALUATION_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="data-quality-evaluation")
+
+
+@dataclass
+class _EvaluationJob:
+    future: Future[tuple[str, str | None]]
+    progress: Queue[str]
+    latest_message: str = "A iniciar a avaliação…"
+
+
+def _run_evaluation(
+    models: list[str],
+    scenario_ids: list[str],
+    database_path: Path,
+    workdir: Path,
+    progress: Queue[str],
+) -> tuple[str, str | None]:
+    report = evaluate_comparison(
+        models, scenario_ids=scenario_ids, workdir=workdir, on_progress=progress.put,
+    )
+    evaluation_id = EvaluationRepository(Database(database_path)).save(report)
+    return evaluation_id, report.error
+
+
+def _show_evaluation_progress(job: _EvaluationJob) -> None:
+    status = st.status(job.latest_message, expanded=True)
+
+    def show_message(message: str) -> None:
+        job.latest_message = message
+        status.update(label=message)
+        status.write(message)
+
+    while not job.future.done():
+        try:
+            show_message(job.progress.get(timeout=0.25))
+        except Empty:
+            continue
+    while True:
+        try:
+            show_message(job.progress.get_nowait())
+        except Empty:
+            break
+
+    try:
+        evaluation_id, comparison_error = job.future.result()
+    except (OSError, ValueError, sqlite3.Error) as error:
+        label = "A avaliação não terminou."
+        status.update(label=label, state="error")
+        st.session_state[_EVALUATION_STATUS_KEY] = (label, "error", str(error))
+    else:
+        st.session_state["selected_evaluation"] = evaluation_id
+        st.session_state[_HIDE_PREVIOUS_EVALUATION_KEY] = False
+        if comparison_error:
+            label = "A comparação foi interrompida; consulta o relatório parcial."
+            status.update(
+                label=label,
+                state="error",
+                expanded=True,
+            )
+            st.session_state[_EVALUATION_STATUS_KEY] = (label, "error", comparison_error)
+        else:
+            label = "Avaliação concluída."
+            status.update(label=label, state="complete", expanded=False)
+            st.session_state[_EVALUATION_STATUS_KEY] = (label, "complete", None)
+    finally:
+        st.session_state.pop(_EVALUATION_JOB_KEY, None)
+    st.rerun()
 
 
 def render_evaluations(service: PipelineService) -> None:
@@ -25,39 +100,67 @@ def render_evaluations(service: PipelineService) -> None:
     cases = load_cases()
     with st.container(border=True):
         st.markdown("#### Preparar avaliação")
-        selected = st.multiselect(
-            "Cenários a avaliar", [case.scenario_id for case in cases],
-            default=[case.scenario_id for case in cases], key="evaluation_cases",
-        )
-        selected_models = st.multiselect(
-            "Modelos OpenAI", SUGGESTED_MODELS, default=[DEFAULT_MODEL], key="evaluation_models",
-        )
-        custom_models = st.text_input(
-            "Outros modelos (opcional)", key="evaluation_custom_models",
-            help="Identificadores OpenAI separados por vírgulas.",
-        )
-        st.caption(
-            "Escolhe entre um e três modelos. Os agentes são avaliados nos mesmos cenários; "
-            "as chamadas podem consumir tokens e ter custos."
-        )
-        if st.button("Executar avaliação", type="primary", key="execute_evaluation"):
-            if not selected:
-                st.error("Seleciona pelo menos um cenário.")
-            else:
-                try:
-                    names = [*selected_models, *(name.strip() for name in custom_models.split(",") if name.strip())]
-                    if not 1 <= len(names) <= 3 or len(set(names)) != len(names):
-                        raise ValueError("Seleciona entre um e três modelos distintos.")
-                    models = [configured_model(name) for name in names]
-                    with st.spinner("A executar e verificar os casos selecionados…"):
-                        report = evaluate_comparison(
-                            models, scenario_ids=selected,
-                            workdir=service.database.path.resolve().parent / "evaluations",
+        if st.session_state.get(_EVALUATION_JOB_KEY) is not None:
+            st.info("Avaliação em curso em segundo plano; o resultado anterior está oculto.")
+        else:
+            selected = st.multiselect(
+                "Cenários a avaliar", [case.scenario_id for case in cases],
+                default=[case.scenario_id for case in cases], key="evaluation_cases",
+            )
+            selected_models = st.multiselect(
+                "Modelos OpenAI", SUGGESTED_MODELS, default=[DEFAULT_MODEL], key="evaluation_models",
+                help=(
+                    "gpt-4.1-mini é o predefinido; gpt-6-luna é a opção económica para tarefas focadas; "
+                    "gpt-6.2-sol oferece maior capacidade com custo equilibrado."
+                ),
+            )
+            custom_models = st.text_input(
+                "Outros modelos (opcional)", key="evaluation_custom_models",
+                help="Identificadores OpenAI separados por vírgulas.",
+            )
+            st.caption(
+                "Escolhe entre um e três modelos. Os agentes são avaliados nos mesmos cenários; "
+                "as chamadas podem consumir tokens e ter custos."
+            )
+            if st.button("Executar avaliação", type="primary", key="execute_evaluation"):
+                if not selected:
+                    st.error("Seleciona pelo menos um cenário.")
+                else:
+                    try:
+                        names = [
+                            *selected_models, *(name.strip() for name in custom_models.split(",") if name.strip()),
+                        ]
+                        if not 1 <= len(names) <= 3 or len(set(names)) != len(names):
+                            raise ValueError("Seleciona entre um e três modelos distintos.")
+                        models = [configured_model(name) for name in names]
+                        progress: Queue[str] = Queue()
+                        future = _EVALUATION_EXECUTOR.submit(
+                            _run_evaluation,
+                            models,
+                            list(selected),
+                            service.database.path,
+                            service.database.path.resolve().parent / "evaluations",
+                            progress,
                         )
-                        evaluation_id = repository.save(report)
-                    st.session_state["selected_evaluation"] = evaluation_id
-                except (OSError, ValueError, sqlite3.Error) as error:
-                    st.error(f"A avaliação não terminou: {error}")
+                    except (OSError, ValueError, sqlite3.Error, RuntimeError) as error:
+                        st.error(f"A avaliação não terminou: {error}")
+                    else:
+                        st.session_state.pop(_EVALUATION_STATUS_KEY, None)
+                        st.session_state.pop("selected_evaluation", None)
+                        st.session_state[_HIDE_PREVIOUS_EVALUATION_KEY] = True
+                        st.session_state[_EVALUATION_JOB_KEY] = _EvaluationJob(future, progress)
+                        st.rerun()
+
+    final_status = st.session_state.pop(_EVALUATION_STATUS_KEY, None)
+    if final_status is not None:
+        label, state, detail = final_status
+        st.status(label, state=state, expanded=state == "error")
+        if detail:
+            st.error(detail)
+
+    job = st.session_state.get(_EVALUATION_JOB_KEY)
+    if job is not None:
+        _show_evaluation_progress(job)
 
     history = repository.list_reports()
     if not history:
@@ -66,10 +169,16 @@ def render_evaluations(service: PipelineService) -> None:
     by_id = dict(history)
     if st.session_state.get("selected_evaluation") not in by_id:
         st.session_state.pop("selected_evaluation", None)
+    hide_previous = st.session_state.get(_HIDE_PREVIOUS_EVALUATION_KEY, False)
     evaluation_id = st.selectbox(
         "Histórico de avaliações", list(by_id), key="selected_evaluation",
+        index=None if hide_previous else 0,
         format_func=lambda value: f"{by_id[value].started_at.astimezone():%d/%m %H:%M:%S} · {value[:8]}",
     )
+    if evaluation_id is None:
+        st.info("O resultado anterior foi limpo; escolhe uma avaliação no histórico para voltar a consultá-la.")
+        return
+    st.session_state[_HIDE_PREVIOUS_EVALUATION_KEY] = False
     saved = by_id[evaluation_id]
     st.download_button(
         "Descarregar relatório de avaliação", saved.model_dump_json(indent=2),
@@ -157,7 +266,11 @@ def _render_report(report: EvaluationReport, evaluation_id: str) -> None:
         for check in result.checks
     ], hide_index=True, width="stretch")
     if result.error_type:
-        st.error(f"A execução deste caso registou: {result.error_type}")
+        st.warning(
+            f"Este caso foi contado como reprovado ({result.error_type}); a comparação prosseguiu."
+        )
+        if result.error_message:
+            st.caption(result.error_message)
     if result.control_database is None or not Path(result.control_database).is_file():
         st.info("Os dados detalhados deste caso não estão disponíveis; o relatório e a telemetria mantêm-se guardados.")
         return

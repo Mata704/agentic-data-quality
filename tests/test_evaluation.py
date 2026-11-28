@@ -8,7 +8,9 @@ from data_quality_agent.evaluation.cli import main
 from data_quality_agent.evaluation.runner import evaluate_comparison
 from data_quality_agent.evaluation.storage import EvaluationRepository
 from data_quality_agent.harness.model import configured_model, validate_model_name
+from data_quality_agent.harness.team import AgentExecutionError
 from data_quality_agent.persistence.database import Database
+from data_quality_agent.service import PipelineService
 
 
 def test_deterministic_evaluation_checks_all_versioned_scenarios(tmp_path: Path) -> None:
@@ -89,23 +91,41 @@ def test_comparison_uses_same_cases_and_keeps_history(tmp_path: Path) -> None:
     assert repository.list_reports() == [(evaluation_id, comparison)]
 
 
-def test_comparison_stops_on_error_and_preserves_partial_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_comparison_reports_model_and_scenario_progress() -> None:
+    progress: list[str] = []
+
+    comparison = evaluate_comparison(
+        ["openai:test-model"], scenario_ids=["healthy-orders"], on_progress=progress.append,
+    )
+
+    assert comparison.error is None
+    assert progress == [
+        "Modelo 1/1: test-model",
+        "test-model · Cenário 1/1: healthy-orders",
+    ]
+
+
+def test_comparison_keeps_agent_failures_as_failed_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     original = evaluate_cases
     called = []
 
     def run_case(**kwargs):
         called.append(kwargs["model"])
         report = original(**kwargs)
-        if len(called) == 2:
-            result = report.results[0].model_copy(update={"error_type": "ModelError", "error_message": "indisponível"})
+        if len(called) == 1:
+            result = report.results[0].model_copy(update={
+                "error_type": "AgentExecutionError",
+                "error_message": "UnexpectedModelBehavior: Exceeded maximum output retries",
+            })
             return report.model_copy(update={"results": [result], "passed_cases": 0, "failed_cases": 1})
         return report
 
     monkeypatch.setattr("data_quality_agent.evaluation.runner.evaluate_cases", run_case)
     result = evaluate_comparison(["first", "second", "third"], scenario_ids=["healthy-orders"])
-    assert called == ["first", "second"]
-    assert len(result.reports) == 2
-    assert "indisponível" in result.error
+    assert called == ["first", "second", "third"]
+    assert len(result.reports) == 3
+    assert result.error is None
+    assert result.reports[0].failed_cases == 1
     with pytest.raises(ValueError, match="três modelos"):
         evaluate_comparison(["a", "b", "c", "d"], scenario_ids=["healthy-orders"])
     with pytest.raises(ValueError, match="distintos"):
@@ -125,6 +145,34 @@ def test_comparison_stops_remaining_cases_after_execution_error(monkeypatch: pyt
     assert len(comparison.reports) == 1
     assert len(comparison.reports[0].results) == 1
     assert "modelo indisponível" in comparison.error
+
+
+def test_agent_execution_failure_is_a_failed_case_and_evaluation_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    healthy_case = next(case for case in load_cases() if case.scenario_id == "healthy-orders")
+    second_case = healthy_case.model_copy(update={"scenario_id": "healthy-orders-second"})
+    monkeypatch.setattr(
+        "data_quality_agent.evaluation.runner.load_cases",
+        lambda: [healthy_case, second_case],
+    )
+    original_run = PipelineService.run
+    calls = 0
+
+    def fail_first_run(service, scenario, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise AgentExecutionError("failed-run", "invalid agent output")
+        return original_run(service, scenario, **kwargs)
+
+    monkeypatch.setattr(PipelineService, "run", fail_first_run)
+    report = evaluate_cases(with_agents=True, model="openai:test-model", workdir=tmp_path)
+
+    assert calls == 2
+    assert report.failed_cases == 1
+    assert report.results[0].error_type == "AgentExecutionError"
+    assert report.results[1].passed
 
 
 def test_cli_rejects_too_many_models(capsys: pytest.CaptureFixture[str]) -> None:
