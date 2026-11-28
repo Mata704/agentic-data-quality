@@ -21,7 +21,9 @@ Pass its findings, evidence and constraints to remediation: it decides whether a
 If remediation returns needs_evidence, ask investigation the focused follow_up_question, then pass
 its answer back to remediation. Each follow-up must answer a concrete gap, not repeat the analysis.
 If an action is scheduled, return status=waiting_for_action with its pending_action_ref and stop
-delegating. The service resumes the investigation when the new attempt finishes.
+delegating. Do not include that scheduled ref in actions_taken: it has not executed. actions_taken
+may contain only refs of earlier actions specialists explicitly reported as executed. The service
+resumes the investigation when the new attempt finishes.
 After an action result the current attempt changes. Code verifies recovery; if it did not recover,
 ask investigation about the new findings before consulting remediation again.
 Stop when delegation is blocked for lack of progress or budget; return unresolved with the reason.
@@ -66,13 +68,20 @@ def check_outcome(
         if isinstance(report, RemediationActionExecuted)
         for ref in report.actions_taken
     }
-    if not set(outcome.actions_taken) <= action_refs:
-        return "List only actions reported as executed by the specialists."
     pending_refs = {
         report.pending_action_ref
         for report in remediation_reports
         if isinstance(report, RemediationActionScheduled)
     }
+    invalid_actions = set(outcome.actions_taken) - action_refs
+    if invalid_actions:
+        scheduled_actions = invalid_actions & pending_refs
+        if scheduled_actions:
+            return (
+                f"Scheduled actions are not executed: {sorted(scheduled_actions)}. "
+                "Exclude them from actions_taken; cite the pending ref only as pending_action_ref."
+            )
+        return "List only actions reported as executed by the specialists."
     if outcome.status == "waiting_for_action":
         if len(pending_refs) != 1 or outcome.pending_action_ref not in pending_refs:
             return "waiting_for_action must cite the single action that is still running."

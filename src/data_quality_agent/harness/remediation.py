@@ -46,7 +46,6 @@ TOOLS = (
     "get_relevant_memory",
     "preview_quarantine",
     *ACTIONS,
-    # Orders Platform (MCP)
+    # Orders Platform (MCP); source status is useful only for failed-ingestion retries.
     "get_source_status",
-    "list_upstream_incidents",
 )

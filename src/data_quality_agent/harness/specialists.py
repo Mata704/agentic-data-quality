@@ -23,9 +23,10 @@ Do not invent records, relax quality rules, write to the source platform or clai
 not execute. Cite evidence_refs exactly as returned by successful tools, including tool_ref.
 Investigation must provide one cause_code: source_failure, schema_contract_mismatch, row_quality_violation,
 freshness_or_volume, or unknown. This is the observed failure category, not an unsupported upstream explanation.
-Use root_cause_unconfirmed when the failure category is known but its upstream cause is not established;
-use conflicting_evidence only when current evidence contradicts itself. Explain each uncertainty code in
-uncertainties, and do not add one when evidence establishes the cause. Your role must match your assigned role.
+For investigation reports, unless a specific confirmed_upstream_cause is supported by direct refs in
+cause_evidence_refs, report root_cause_unconfirmed for a known cause_code. Explain each uncertainty code
+in uncertainties; use conflicting_evidence only when current evidence contradicts itself. Your role must
+match your assigned role.
 """
 
 
@@ -43,6 +44,8 @@ class SpecialistReport(BaseModel):
 class InvestigationReport(SpecialistReport):
     role: Literal["investigation"]
     cause_code: CauseCode
+    confirmed_upstream_cause: str | None = Field(default=None, min_length=1, max_length=1000)
+    cause_evidence_refs: list[str] = Field(default_factory=list)
     decision: Literal["complete"]
 
 
@@ -107,6 +110,30 @@ def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) 
             f"Cite only observed refs: {available}."
         )
     if isinstance(report, InvestigationReport):
+        if not set(report.cause_evidence_refs) <= set(report.evidence_refs):
+            return "cause_evidence_refs must also appear in evidence_refs."
+        if report.confirmed_upstream_cause is None:
+            if report.cause_evidence_refs:
+                return "Do not cite cause_evidence_refs without a confirmed_upstream_cause."
+            if (
+                report.cause_code != "unknown"
+                and "root_cause_unconfirmed" not in report.uncertainty_codes
+            ):
+                return (
+                    "Add root_cause_unconfirmed unless you name a confirmed_upstream_cause "
+                    "and cite direct supporting refs in cause_evidence_refs."
+                )
+        else:
+            if not report.confirmed_upstream_cause.strip():
+                return "confirmed_upstream_cause must be a specific, non-empty explanation."
+            if report.cause_code == "unknown":
+                return "Do not confirm an upstream cause when the observed failure category is unknown."
+            if not report.cause_evidence_refs:
+                return "A confirmed_upstream_cause requires direct supporting cause_evidence_refs."
+            if "root_cause_unconfirmed" in report.uncertainty_codes:
+                return "Do not report root_cause_unconfirmed when the upstream cause is confirmed."
+        if report.uncertainty_codes and not any(item.strip() for item in report.uncertainties):
+            return "Explain the reported uncertainty_codes in uncertainties."
         return None
 
     if isinstance(report, RemediationNeedsEvidence):

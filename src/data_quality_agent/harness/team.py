@@ -42,6 +42,7 @@ from data_quality_agent.harness.specialists import (
 from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.persistence.repository import RunRepository
 from data_quality_agent.persistence.telemetry import TelemetryRepository
+from data_quality_agent.simulator.models import RuleKind
 from data_quality_agent.tools import DataQualityTools, PlatformClient, ToolGateway, tools_for
 from data_quality_agent.tools.actions import ActionExecutor, RemediationActions
 from data_quality_agent.tools.catalog import ToolSpec
@@ -161,11 +162,48 @@ class AgentTeam:
 
         return agent
 
+    def _relevant_platform_tools(self, role: AgentRole) -> set[str] | None:
+        """Return the MCP tools relevant to this attempt; None keeps the full set if it is unknown."""
+        incident = self.runs.get_incident(self.run_id)
+        if incident is None:
+            return None
+        if role == "remediation":
+            return {"get_source_status"} if incident.kind == "pipeline_failure" else set()
+        if incident.kind == "pipeline_failure":
+            return {"get_source_status", "list_upstream_incidents"}
+        if incident.kind != "data_quality":
+            return None
+
+        summary = self.runs.get_summary(self.run_id)
+        pipeline = (
+            self.runs.get_pipeline(summary.pipeline_id, summary.pipeline_version)
+            if summary is not None else None
+        )
+        if pipeline is None:
+            return None
+        rules = {rule.rule_id: rule.kind for rule in pipeline.rules}
+        failed_rules = set(incident.failed_rule_ids)
+        if not failed_rules or not failed_rules <= rules.keys():
+            return None
+        failed_kinds = {rules[rule_id] for rule_id in failed_rules}
+        if RuleKind.SCHEMA in failed_kinds:
+            return {"get_dataset_contract", "list_schema_changes"}
+        if failed_kinds <= {RuleKind.FRESHNESS, RuleKind.MIN_ROWS}:
+            return {"get_source_status"}
+        row_rule_kinds = {
+            RuleKind.NOT_NULL, RuleKind.UNIQUE, RuleKind.NUMERIC_RANGE,
+            RuleKind.ALLOWED_VALUES, RuleKind.REFERENTIAL_INTEGRITY,
+        }
+        if failed_kinds <= row_rule_kinds:
+            return set()
+        return None
+
     def _bridge(self, gateway: ToolGateway, observed: Observed) -> list[Tool[None]]:
         """Expose to the model what the MCP client and our catalog describe; execute only via the gateway."""
         role = gateway.session.agent
         platform = gateway.platform
         remote = {tool.name: tool for tool in platform.listed} if platform else {}
+        relevant_platform_tools = self._relevant_platform_tools(role)
         selected: list[Tool[None]] = []
 
         def forward(spec: ToolSpec) -> Callable[..., Any]:
@@ -191,6 +229,11 @@ class AgentTeam:
             return call
 
         for spec in tools_for(role):
+            if (
+                spec.source == "mcp" and relevant_platform_tools is not None
+                and spec.name not in relevant_platform_tools
+            ):
+                continue
             if spec.source == "local":
                 if spec.action and self.actions is None:
                     continue

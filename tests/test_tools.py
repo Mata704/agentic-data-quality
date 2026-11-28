@@ -278,6 +278,9 @@ def test_hooks_block_calls_outside_the_agent_catalog_and_beyond_the_budget(
 
 def test_only_the_remediation_harness_grants_actions() -> None:
     assert {role for role in AGENTS if any(spec.action for spec in tools_for(role))} == {"remediation"}
+    assert "list_upstream_incidents" not in {
+        spec.name for spec in tools_for("remediation")
+    }
 
 
 def test_orchestrator_brief_holds_the_incident_but_no_evidence(

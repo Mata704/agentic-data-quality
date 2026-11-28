@@ -16,8 +16,11 @@ from pydantic_ai.usage import RequestUsage
 
 from data_quality_agent.evaluation import evaluate_cases
 from data_quality_agent.harness.specialists import (
-    InvestigationReport, Observed, RemediationAwaitingCorrection,
-    RemediationNeedsEvidence, check_report,
+    InvestigationReport, Observed, RemediationActionScheduled,
+    RemediationAwaitingCorrection, RemediationNeedsEvidence, check_report,
+)
+from data_quality_agent.harness.orchestrator import (
+    OrchestrationResult, check_outcome,
 )
 from data_quality_agent.harness.team import AgentExecutionError, AgentTeam
 from data_quality_agent.mcp.platform import build_platform_database
@@ -130,14 +133,15 @@ def scripted_model(
             role, calls = "investigation", [
                 ("get_quality_findings", {"run_id": run_id}),
                 ("get_run_summary", {"run_id": run_id}),
-                ("get_run_logs", {"run_id": run_id}),
-                ("get_dataset_contract", {"dataset_id": "sales.orders"}),
             ]
+            if "get_dataset_contract" in names:
+                calls.append(("get_dataset_contract", {"dataset_id": "sales.orders"}))
             if "Task: Check current source availability." in prompt:
                 calls = [("get_source_status", {"system_id": "orders-export-api"})]
             elif (
                 not follow_up
                 and returned.get("get_run_summary", {}).get("status") == "failed"
+                and "get_source_status" in names
             ):
                 calls.append(("get_source_status", {"system_id": "orders-export-api"}))
         else:
@@ -215,6 +219,10 @@ def scripted_model(
                     "source_failure", "schema_contract_mismatch", "row_quality_violation", "freshness_or_volume",
                 } else []
             )
+            if report["uncertainty_codes"]:
+                report["uncertainties"] = [
+                    "The observed failure category is known, but current evidence does not establish its upstream cause.",
+                ]
         else:
             output_variant = {
                 "needs_evidence": "RemediationNeedsEvidence",
@@ -240,7 +248,7 @@ def test_agents_delegate_and_code_verifies_the_same_incident(tmp_path: Path) -> 
         "orchestrator", "investigation", "remediation", "verification",
     }
     calls = AuditRepository(service.database).list_calls(run_id=failed.run_id)
-    assert any(call.tool == "get_dataset_contract" and call.source == "mcp" for call in calls)
+    assert not any(call.source == "mcp" for call in calls)
 
     corrected = service.correct(
         failed.run_id, (DATASETS_DIR / "orders.json").read_text(encoding="utf-8"),
@@ -259,6 +267,8 @@ def test_specialist_output_schemas_constrain_role_decisions() -> None:
         "role": "investigation",
         "summary": "Observed the failed rule.",
         "cause_code": "row_quality_violation",
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "uncertainties": ["The upstream cause is not established by the available evidence."],
         "evidence_refs": ["tool:1"],
         "recommendation": "Review the invalid rows.",
         "decision": "complete",
@@ -293,6 +303,132 @@ def test_specialist_output_schemas_constrain_role_decisions() -> None:
     assert {"missing_evidence", "follow_up_question"} <= needs_evidence_fields
 
 
+def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> None:
+    observed = Observed(refs={"run:1", "platform:1"})
+    base = {
+        "role": "investigation",
+        "summary": "The quality rule failed.",
+        "cause_code": "row_quality_violation",
+        "evidence_refs": ["run:1"],
+        "recommendation": "Ask the producer for a corrected batch.",
+        "decision": "complete",
+    }
+
+    report_without_uncertainty = InvestigationReport.model_validate(base)
+    assert check_report("investigation", report_without_uncertainty, observed) == (
+        "Add root_cause_unconfirmed unless you name a confirmed_upstream_cause "
+        "and cite direct supporting refs in cause_evidence_refs."
+    )
+
+    uncertain_report = InvestigationReport.model_validate({
+        **base,
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "uncertainties": ["Current evidence does not establish the upstream cause."],
+    })
+    assert check_report("investigation", uncertain_report, observed) is None
+
+    confirmed_report = InvestigationReport.model_validate({
+        **base,
+        "evidence_refs": ["run:1", "platform:1"],
+        "confirmed_upstream_cause": "The producer reports an active source outage.",
+        "cause_evidence_refs": ["platform:1"],
+    })
+    assert check_report("investigation", confirmed_report, observed) is None
+
+    unsupported_confirmation = InvestigationReport.model_validate({
+        **base,
+        "confirmed_upstream_cause": "The producer reports an active source outage.",
+    })
+    assert check_report("investigation", unsupported_confirmation, observed) == (
+        "A confirmed_upstream_cause requires direct supporting cause_evidence_refs."
+    )
+
+    unknown_category = InvestigationReport.model_validate({
+        **base,
+        "cause_code": "unknown",
+        "confirmed_upstream_cause": "The producer reports an active source outage.",
+        "cause_evidence_refs": ["platform:1"],
+        "evidence_refs": ["run:1", "platform:1"],
+    })
+    assert check_report("investigation", unknown_category, observed) == (
+        "Do not confirm an upstream cause when the observed failure category is unknown."
+    )
+
+
+def test_orchestrator_does_not_count_a_scheduled_action_as_executed() -> None:
+    scheduled = RemediationActionScheduled(
+        role="remediation",
+        summary="The action is scheduled.",
+        evidence_refs=["finding:1"],
+        recommendation="Wait for the action result.",
+        decision="action_scheduled",
+        pending_action_ref="action:1",
+    )
+    outcome = OrchestrationResult(
+        status="waiting_for_action",
+        summary="Waiting for the scheduled action.",
+        probable_cause="The source was unavailable.",
+        evidence_refs=["finding:1"],
+        actions_taken=["action:1"],
+        pending_action_ref="action:1",
+        next_step="Resume after the action completes.",
+    )
+
+    assert check_outcome(outcome, [scheduled]) == (
+        "Scheduled actions are not executed: ['action:1']. "
+        "Exclude them from actions_taken; cite the pending ref only as pending_action_ref."
+    )
+
+
+def test_platform_tools_are_limited_to_the_failure_category(tmp_path: Path) -> None:
+    service = PipelineService(tmp_path / "history.sqlite3")
+
+    def team_for_scenario(filename: str) -> AgentTeam:
+        run = service.run(SCENARIOS_DIR / filename)
+        return AgentTeam(scripted_model(), service.runs, None, run.run_id, lambda *_: None)
+
+    source_team = team_for_scenario("source_unavailable.json")
+    schema_team = team_for_scenario("schema_drift.json")
+    quality_team = team_for_scenario("quality_issues.json")
+    freshness_team = team_for_scenario("late_and_low_volume.json")
+
+    assert source_team._relevant_platform_tools("investigation") == {
+        "get_source_status", "list_upstream_incidents",
+    }
+    assert source_team._relevant_platform_tools("remediation") == {"get_source_status"}
+    assert schema_team._relevant_platform_tools("investigation") == {
+        "get_dataset_contract", "list_schema_changes",
+    }
+    assert quality_team._relevant_platform_tools("investigation") == set()
+    assert quality_team._relevant_platform_tools("remediation") == set()
+    assert freshness_team._relevant_platform_tools("investigation") == {"get_source_status"}
+
+    async def verify_exposed_tools() -> None:
+        async with PlatformClient(build_server()) as platform:
+            expectations = (
+                (source_team, "investigation", {"get_source_status", "list_upstream_incidents"}),
+                (source_team, "remediation", {"get_source_status"}),
+                (schema_team, "investigation", {"get_dataset_contract", "list_schema_changes"}),
+                (quality_team, "investigation", set()),
+                (freshness_team, "investigation", {"get_source_status"}),
+            )
+            for existing_team, role, expected in expectations:
+                connected_team = AgentTeam(
+                    scripted_model(), service.runs, platform, existing_team.run_id, lambda *_: None,
+                )
+                exposed = {
+                    tool.name for tool in connected_team._bridge(
+                        connected_team.gateways[role], Observed(),
+                    )
+                }
+                assert exposed & {
+                    "get_source_status", "list_upstream_incidents", "get_dataset_contract",
+                    "list_schema_changes",
+                } == expected
+
+    asyncio.run(verify_exposed_tools())
+
+
 def test_remediation_can_cite_validated_investigation_evidence(tmp_path: Path) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     run = service.run(SCENARIOS_DIR / "quality_issues.json")
@@ -317,6 +453,8 @@ def test_remediation_can_cite_validated_investigation_evidence(tmp_path: Path) -
                 "role": "investigation",
                 "summary": "The quality rules block this batch.",
                 "cause_code": "row_quality_violation",
+                "uncertainty_codes": ["root_cause_unconfirmed"],
+                "uncertainties": ["The upstream cause is not established by the available evidence."],
                 "evidence_refs": [investigation_ref],
                 "recommendation": "Ask the producer for a corrected batch.",
                 "decision": "complete",
