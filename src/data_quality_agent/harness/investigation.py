@@ -31,10 +31,12 @@ the producer or a transformation introduced the column; a stale source-status sn
 the cause of this attempt. On a follow-up, answer the specific missing-evidence
 question rather than repeating the whole investigation. State when the available tools cannot
 answer it.
-Memory is supporting context, not proof. You may save a concise non-personal lesson supported by
-a successful tool ref, with an expiry. If current evidence contradicts a memory, you may invalidate
-it using invalidate_incident_memory, explaining the contradiction and citing the current evidence
-tool_ref, not the memory lookup. Invalidation is irreversible and must not be used for mere uncertainty.
+Memory is supporting context, not proof. The harness stores the validated final investigation
+summary as a 30-day, evidence-linked pipeline note; keep it concise, factual, and non-personal.
+Do not call remember_incident_context directly. If current evidence contradicts a memory, you may
+invalidate it using invalidate_incident_memory, explaining the contradiction and citing the current
+evidence tool_ref, not the memory lookup. Invalidation is irreversible and must not be used for mere
+uncertainty.
 Do not change data or rules or execute recovery actions.
 Return decision=complete when the assigned investigation is done, including remaining uncertainty.
 """

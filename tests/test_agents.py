@@ -402,6 +402,22 @@ def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> Non
     )
 
 
+def test_pipeline_memory_cannot_be_cited_as_incident_evidence() -> None:
+    report = InvestigationReport.model_validate({
+        "role": "investigation",
+        "summary": "The incident requires review.",
+        "evidence_refs": ["memory:4"],
+        "recommendation": "Verify this against current-run evidence.",
+        "cause_code": "unknown",
+        "decision": "complete",
+    })
+    observed = Observed(ref_tools={"memory:4": "get_relevant_memory"})
+    assert check_report("investigation", report, observed) == (
+        "Pipeline memory refs are context only, not evidence: ['memory:4']. "
+        "Cite current-run evidence tools that verify the claims."
+    )
+
+
 def test_remediation_cannot_request_unavailable_retry_evidence() -> None:
     stale_source = Observed(
         refs={"source:1"},
@@ -724,6 +740,7 @@ def test_attempt_evidence_refs_survive_followups_and_repeat_reads_use_cache(tmp_
     assert followup_ref in final.evidence_refs
     calls = AuditRepository(service.database).list_calls(run_id=run.run_id)
     assert [(call.agent, call.tool) for call in calls] == [
+        ("investigation", "get_relevant_memory"),
         ("investigation", "get_incident"),
         ("investigation", "find_runbook"),
         ("investigation", "get_run_summary"),

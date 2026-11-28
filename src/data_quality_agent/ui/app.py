@@ -114,8 +114,8 @@ def _new_run(service: PipelineService, *, expanded: bool) -> None:
 def _memory(service: PipelineService, pipeline_id: str) -> None:
     st.markdown("#### Memória da pipeline")
     st.caption(
-        "Consulta notas com proveniência e validade. Uma pessoa pode invalidar uma nota com motivo; "
-        "o nome indicado não é autenticado."
+        "As sínteses validadas são guardadas automaticamente por 30 dias, com proveniência. "
+        "Uma pessoa pode invalidar uma nota com motivo; o nome indicado não é autenticado."
     )
     scope = st.selectbox(
         "Notas", ["Ativas", "Todas (inclui expiradas e invalidadas)"], key=f"memory_scope_{pipeline_id}",

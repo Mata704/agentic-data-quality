@@ -222,7 +222,8 @@ reais nos testes.
 - O **orquestrador** só tem tools de delegação. Gere um ciclo adaptativo:
   Investigation → Remediation → investigação focada quando falta evidência.
 - **Investigation** junta qualidade e diagnóstico, consulta contexto e memória
-  e pode guardar uma lição com evidência e validade.
+  e recebe automaticamente as notas ativas da pipeline. No fim, o harness
+  guarda a síntese validada da investigação com evidência e validade.
 - **Remediação** escolhe o próximo passo e pode pedir uma das duas ações
   automáticas (ver abaixo); não altera regras nem escreve na origem.
 - A **verificação determinística** substitui o agente revisor: exige sucesso,
@@ -326,9 +327,10 @@ bloco `remediation` da sua
 - Se o processo for interrompido durante uma ação, **Retomar ações
   interrompidas** reutiliza o mesmo `run_id` idempotente. Uma sessão ainda
   marcada como ativa só pode ser recuperada após 10 minutos.
-- Os agentes podem consultar memória ativa da pipeline. Investigation pode
-  guardar uma nota curta apenas com referência a uma tool bem-sucedida e prazo
-  (1–365 dias); o código rejeita dados pessoais detetados.
+- O harness consulta a memória ativa no início da investigação e guarda a
+  síntese validada no fim, com validade de 30 dias e referência a evidência
+  bem-sucedida. Sínteses longas ou com dados pessoais detetados são substituídas
+  por factos compactos do run; notas duplicadas ou invalidadas não são repostas.
 - Uma pessoa pode invalidar uma nota na interface, indicando nome e motivo.
   Investigation também pode invalidar uma nota ativa da mesma pipeline quando
   identificar uma contradição, citando uma tool de evidência bem-sucedida da
@@ -474,8 +476,12 @@ existem para descrever a simulação; a interface marca essas linhas com
 
 | Sub-agent | Tools locais (base local) | Tools MCP (plataforma da origem) |
 |---|---|---|
-| `investigation` | `list_quality_rules`, `get_quality_findings`, `get_batch_profile`, `get_run_summary`, `get_run_logs`, `list_recent_runs`, `compare_with_last_success`, `get_incident`, `find_runbook`, `get_relevant_memory`, `remember_incident_context`, `invalidate_incident_memory` | `get_dataset_contract`, `list_schema_changes`, `get_source_status`, `list_upstream_incidents` |
-| `remediation` | `get_incident`, `find_runbook`, `get_relevant_memory`, `preview_quarantine`; ações `retry_ingestion` e `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
+| `investigation` | `list_quality_rules`, `get_quality_findings`, `get_batch_profile`, `get_run_summary`, `get_run_logs`, `list_recent_runs`, `compare_with_last_success`, `get_incident`, `find_runbook`, `invalidate_incident_memory` | `get_dataset_contract`, `list_schema_changes`, `get_source_status`, `list_upstream_incidents` |
+| `remediation` | `get_incident`, `find_runbook`, `preview_quarantine`; ações `retry_ingestion` e `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
+
+A leitura e a gravação da memória são executadas pelo harness, não expostas
+como tools aos modelos. As notas são contexto auxiliar, nunca prova do
+incidente atual.
 
 O orquestrador só tem tools de delegação: recebe um resumo inicial do incidente
 (`context.incident_brief`) e delega aos sub-agents. O catálogo
