@@ -23,8 +23,9 @@ Do not invent records, relax quality rules, write to the source platform or clai
 not execute. Cite evidence_refs exactly as returned by successful tools, including tool_ref.
 Investigation must provide one cause_code: source_failure, schema_contract_mismatch, row_quality_violation,
 freshness_or_volume, or unknown. This is the observed failure category, not an unsupported upstream explanation.
-Use uncertainty_codes for root_cause_unconfirmed or conflicting_evidence when applicable, and explain them
-in uncertainties. Your role must match your assigned role.
+Use root_cause_unconfirmed when the failure category is known but its upstream cause is not established;
+use conflicting_evidence only when current evidence contradicts itself. Explain each uncertainty code in
+uncertainties, and do not add one when evidence establishes the cause. Your role must match your assigned role.
 """
 
 

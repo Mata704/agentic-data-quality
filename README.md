@@ -194,9 +194,9 @@ memória curta com evidência e validade.
 
 Os agentes usam `OPENAI_API_KEY` no ambiente ou num `.env` local (o do projeto
 ou o do repositório). Escolhe o modelo na interface ou com `--model` no CLI;
-`OPENAI_MODEL` já não é usado. O modelo predefinido é `gpt-4.1-mini`; as
-alternativas sugeridas são `gpt-6-luna` (mais económico, para tarefas focadas)
-e `gpt-6.2-sol` (mais capaz, equilibrado em custo). Também podes indicar outro
+`OPENAI_MODEL` já não é usado. O modelo predefinido é `gpt-6-luna`; as
+alternativas sugeridas são `gpt-4.1-mini` e `gpt-6.2-sol` (mais capaz).
+O Luna é a opção económica para tarefas focadas. Também podes indicar outro
 identificador OpenAI. A disponibilidade depende da conta e os custos dependem
 dos tokens consumidos; consulta os [preços atuais da API OpenAI](https://developers.openai.com/api/docs/pricing).
 Nunca coloques uma chave nos ficheiros versionados.
@@ -289,7 +289,7 @@ bloco `remediation` da sua
 | Ação | Quando é permitida | O que faz |
 |---|---|---|
 | `retry_ingestion` | incidente `pipeline_failure`; a plataforma da origem (MCP) reporta a origem como `operational` ou `degraded`; ainda há tentativas no orçamento (`max_automatic_retries`) | agenda a ingestão em segundo plano; os agentes deixam de executar e retomam quando o resultado estiver guardado |
-| `quarantine_failed_records` | lote bloqueado só por regras ao nível da linha (não `minimum_rows` nem `freshness`) e registos falhados ≤ `max_quarantine_fraction` (5 %) | agenda a retenção dos registos falhados e o processamento dos restantes, que voltam a passar por todas as regras |
+| `quarantine_failed_records` | lote bloqueado só por regras ao nível da linha (não `minimum_rows` nem `freshness`) e registos falhados ≤ `max_quarantine_fraction` (5 %) | exclui duplicados exatos e outras linhas inválidas da entrega, retém-nas para revisão e volta a validar todas as regras no restante lote; duplicados conflitantes são recusados |
 
 - O estado da origem para o retry é lido pelo código na plataforma MCP; não é
   o agente que o indica.
@@ -561,7 +561,13 @@ negócio do serviço para a apresentação.
   o estado final. O histórico anterior é preservado. Falhas dos agentes contam
   como casos reprovados, sem interromper os restantes. Relatórios ficam na base
   de controlo; os SQLite dos casos ficam numa
-  subpasta `evaluations/`, separados dos dados operacionais.
+  subpasta `evaluations/`, separados dos dados operacionais. A UI permite
+  descarregar um JSON de logs completos da avaliação, agregando eventos,
+  configuração e falhas do cenário, sessões/passos dos agentes, chamadas a
+  ferramentas, ações, telemetria e metadados das linhas em quarentena. Não inclui
+  prompts/respostas brutas do modelo nem valores dos registos. As avaliações novas
+  guardam snapshots da especificação e do cenário; registos antigos sem snapshot
+  usam a definição atual, assinalada no próprio JSON.
 - **Observabilidade:** totais por modelo de todas as execuções da base de
   controlo e acesso aos logs das execuções selecionadas. O consumo de avaliações
   é apresentado na área de avaliação, não misturado com os totais operacionais.
@@ -607,12 +613,14 @@ e também guardados em `events` no resultado JSON do CLI.
 
 ## Avaliação
 
-Executa os seis cenários versionados com agentes, usando por omissão
-`gpt-4.1-mini` e ambos os conjuntos de desenvolvimento e regressão reservada:
+Executa os oito cenários versionados com agentes, incluindo duplicados isolados
+e duplicados combinados com uma linha inválida abaixo do limite de quarentena,
+usando por omissão
+`gpt-6-luna` e ambos os conjuntos de desenvolvimento e regressão reservada:
 
 ```powershell
 uv run --locked data-quality-eval
-uv run --locked data-quality-eval --split development --model gpt-4.1-mini
+uv run --locked data-quality-eval --split development --model gpt-6-luna
 uv run --locked data-quality-eval --split held_out --model gpt-6-luna --model gpt-6.2-sol
 ```
 
@@ -621,7 +629,9 @@ três modelos, repetindo `--model`; podes indicar um identificador personalizado
 Falhas da execução do agente são registadas como casos reprovados, sem
 interromper os restantes casos/modelos. Erros de configuração ou infraestrutura
 interrompem a comparação, conservando os relatórios já concluídos. Uma
-verificação reprovada não interrompe os restantes casos ou modelos.
+verificação reprovada não interrompe os restantes casos ou modelos. A avaliação
+aguarda a conclusão de ações automáticas agendadas mesmo quando a análise do
+agente falha, antes de verificar o estado final do caso.
 
 ```powershell
 uv run --locked data-quality-eval --model gpt-6.2-sol --scenario orders-source-unavailable
@@ -641,6 +651,10 @@ reprovados e 2 se a avaliação for interrompida ou não puder ser executada.
 Os relatórios também incluem duração por caso e telemetria dos modelos, mesmo
 quando os SQLite temporários não são conservados. As avaliações iniciadas no
 CLI devolvem o relatório; as iniciadas na UI são guardadas no histórico da UI.
+Os detalhes de cada caso incluem o agente e o motivo dos retries de validação
+e erros de comportamento do modelo, tanto no JSON como na UI.
+Os detalhes de cada caso incluem o agente e o motivo dos retries de validação
+e erros de comportamento do modelo, tanto no JSON como na UI.
 
 ## Testes
 

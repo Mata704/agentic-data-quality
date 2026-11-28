@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--model", action="append", dest="models",
-        help="OpenAI model identifier; repeat up to three times (default: gpt-4.1-mini).",
+        help="OpenAI model identifier; repeat up to three times (default: gpt-6-luna).",
     )
     parser.add_argument(
         "--scenario", action="append", dest="scenario_ids",

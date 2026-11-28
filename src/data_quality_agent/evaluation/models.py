@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from data_quality_agent.harness.specialists import CauseCode, UncertaintyCode
 from data_quality_agent.persistence.models import ActionName, IncidentState, ModelCall
-from data_quality_agent.simulator.models import PipelineStatus, QualityStatus
+from data_quality_agent.simulator.models import PipelineStatus, QualityStatus, Scenario
 
 
 class AgentExpectation(BaseModel):
@@ -45,11 +45,22 @@ class EvaluationCheck(BaseModel):
     actual: Any
 
 
+class EvaluationAgentDiagnostic(BaseModel):
+    attempt_run_id: str
+    timestamp: datetime
+    agent: str
+    kind: Literal["validation_retry", "model_error"]
+    message: str
+
+
 class EvaluationCaseResult(BaseModel):
     scenario_id: str
     passed: bool
     run_id: str | None
     checks: list[EvaluationCheck]
+    evaluation_case: EvaluationCase | None = None
+    scenario: Scenario | None = None
+    agent_diagnostics: list[EvaluationAgentDiagnostic] = Field(default_factory=list)
     error_type: str | None = None
     error_message: str | None = None
     duration_ms: float | None = None
@@ -58,7 +69,7 @@ class EvaluationCaseResult(BaseModel):
 
 
 class EvaluationReport(BaseModel):
-    schema_version: Literal[1, 2] = 2
+    schema_version: Literal[1, 2, 3, 4] = 4
     mode: Literal["deterministic", "agents"]
     split: Literal["all", "development", "held_out"] = "all"
     model_name: str | None = None

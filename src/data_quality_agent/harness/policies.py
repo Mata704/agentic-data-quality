@@ -6,6 +6,9 @@ Whatever an action does, the new attempt goes through every quality rule again b
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from data_quality_agent.simulator.models import (
     PipelineDefinition,
     PipelineRun,
@@ -48,11 +51,24 @@ def plan_quarantine(*, run: PipelineRun, pipeline: PipelineDefinition) -> dict[i
     limit = pipeline.remediation.max_quarantine_fraction
     if limit <= 0:
         raise PolicyDenied(f"Pipeline '{pipeline.pipeline_id}' does not allow quarantine.")
-    kinds = {rule.rule_id: rule.kind for rule in pipeline.rules}
+    rules = {rule.rule_id: rule for rule in pipeline.rules}
     positions: dict[int, list[str]] = {}
     for finding in run.findings:
-        if kinds.get(finding.rule_id) in BATCH_LEVEL_RULES or not finding.row_indexes:
+        rule = rules.get(finding.rule_id)
+        if rule is None or rule.kind in BATCH_LEVEL_RULES or not finding.row_indexes:
             raise PolicyDenied(f"Rule '{finding.rule_id}' concerns the whole batch; holding records back cannot fix it.")
+        if rule.kind == RuleKind.UNIQUE:
+            if rule.field is None:
+                raise PolicyDenied(f"Rule '{finding.rule_id}' has no key field for safe deduplication.")
+            first_by_key: dict[str, dict[str, Any]] = {}
+            for record in run.input_records:
+                key = json.dumps(record.get(rule.field), sort_keys=True)
+                first = first_by_key.setdefault(key, record)
+                if record != first:
+                    raise PolicyDenied(
+                        f"Rule '{finding.rule_id}' found conflicting records with the same key; "
+                        "they need source-owner review."
+                    )
         for index in finding.row_indexes:
             positions.setdefault(index, []).append(finding.rule_id)
     total = len(run.records)

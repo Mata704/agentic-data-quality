@@ -17,9 +17,13 @@ applies_to: rule:unique
 
 ## Possible remediation
 - Few duplicated rows, within the pipeline's quarantine limit: `quarantine_failed_records`
-  holds them back for review and delivers the rest after every rule runs again.
+  holds exact duplicate copies back for review and delivers the rest after every rule runs again.
 - Otherwise (needs people): propose keeping the first occurrence of each key.
-- Conflicting duplicates: do not choose one; escalate to the source owner.
+- Conflicting duplicates: do not choose one; the action is denied and the source owner must review.
+
+The quarantine limit counts distinct affected rows across all failed row-level rules. For example,
+an exact duplicate and one invalid row may both be excluded when their combined count is below the
+pipeline's 5% limit. Quarantined rows are retained for review; they are not permanently deleted.
 
 ## Recovered when
 - A revalidation passes the `unique` rule and the delivery is verified.

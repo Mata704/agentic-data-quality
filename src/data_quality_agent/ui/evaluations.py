@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 from queue import Empty, Queue
 import sqlite3
 from pathlib import Path
@@ -13,8 +14,11 @@ from data_quality_agent.evaluation.models import EvaluationComparison, Evaluatio
 from data_quality_agent.evaluation.runner import evaluate_comparison
 from data_quality_agent.evaluation.storage import EvaluationRepository
 from data_quality_agent.harness.model import DEFAULT_MODEL, SUGGESTED_MODELS, configured_model
+from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.persistence.database import Database
+from data_quality_agent.persistence.telemetry import TelemetryRepository
 from data_quality_agent.service import PipelineService
+from data_quality_agent.simulator.engine import SCENARIOS_DIR, load_scenario
 from data_quality_agent.ui.observability import _tokens, incident_run_ids, render_agents, render_logs, render_usage
 from data_quality_agent.ui.view_model import format_duration
 
@@ -43,6 +47,156 @@ def _run_evaluation(
     )
     evaluation_id = EvaluationRepository(Database(database_path)).save(report)
     return evaluation_id, report.error
+
+
+def _build_evaluation_logs(
+    saved: EvaluationReport | EvaluationComparison, evaluation_id: str,
+) -> str:
+    reports = saved.reports if isinstance(saved, EvaluationComparison) else [saved]
+    evaluation_cases = {case.scenario_id: case for case in load_cases()}
+    cases = []
+    for report in reports:
+        for result in report.results:
+            run_ids: list[str] = []
+            run_details = []
+            pipeline_events = []
+            agent_sessions = []
+            tool_calls = []
+            actions = []
+            quarantined_records = []
+            model_calls = result.model_calls
+            incident_workflow = None
+            database_path = result.control_database
+            if database_path is not None and Path(database_path).is_file():
+                service = PipelineService(database_path)
+                if result.run_id is not None:
+                    run_ids = incident_run_ids(service, result.run_id)
+                    incident = service.incidents.get_for_run(result.run_id)
+                    incident_workflow = (
+                        incident.model_dump(mode="json") if incident is not None else None
+                    )
+                    for run_id in run_ids:
+                        summary = service.runs.get_summary(run_id)
+                        if summary is None:
+                            continue
+                        pipeline = service.runs.get_pipeline(summary.pipeline_id, summary.pipeline_version)
+                        stored_incident = service.runs.get_incident(run_id)
+                        run_details.append({
+                            "summary": summary.model_dump(mode="json"),
+                            "stages": [
+                                stage.model_dump(mode="json") for stage in service.runs.get_stages(run_id)
+                            ],
+                            "findings": [
+                                finding.model_dump(mode="json") for finding in service.runs.get_findings(run_id)
+                            ],
+                            "incident": (
+                                stored_incident.model_dump(mode="json") if stored_incident is not None else None
+                            ),
+                            "pipeline_definition": (
+                                pipeline.model_dump(mode="json") if pipeline is not None else None
+                            ),
+                        })
+                    pipeline_events = [
+                        event.model_dump(mode="json")
+                        for run_id in run_ids
+                        for event in service.runs.get_events(run_id)
+                    ]
+                    agent_sessions = [
+                        {
+                            "session": session.model_dump(mode="json"),
+                            "steps": [
+                                step.model_dump(mode="json")
+                                for step in service.incidents.list_steps(session.session_id)
+                            ],
+                        }
+                        for run_id in run_ids
+                        for session in service.incidents.list_sessions(run_id)
+                    ]
+                    tool_calls = [
+                        call.model_dump(mode="json")
+                        for call in AuditRepository(service.database).list_calls(run_ids=run_ids, limit=None)
+                    ]
+                    incident = service.incidents.get_for_run(result.run_id)
+                    if incident is not None:
+                        actions = [
+                            action.model_dump(mode="json")
+                            for action in service.actions.list_actions(incident.incident_id)
+                        ]
+                        failed_records = service.actions.list_failed_records(incident.incident_id)
+                        quarantined_records = []
+                        for failed_record in failed_records:
+                            source_records = service.runs.get_records(failed_record.source_run_id, "ingested")
+                            duplicate_positions = [
+                                position
+                                for position, record in enumerate(source_records)
+                                if position < failed_record.position and record == failed_record.record
+                            ]
+                            quarantined_records.append({
+                                "source_run_id": failed_record.source_run_id,
+                                "position": failed_record.position,
+                                "action_id": failed_record.action_id,
+                                "rule_ids": failed_record.rule_ids,
+                                "status": failed_record.status,
+                                "exact_duplicate_of_positions": duplicate_positions,
+                            })
+                    stored_calls = TelemetryRepository(service.database).list_calls(run_ids=run_ids)
+                    if stored_calls:
+                        model_calls = stored_calls
+
+            evaluation_case = result.evaluation_case or evaluation_cases.get(result.scenario_id)
+            scenario = result.scenario
+            scenario_context_source = "evaluation_snapshot" if scenario is not None else "unavailable"
+            if scenario is None and evaluation_case is not None:
+                scenario = load_scenario(SCENARIOS_DIR / evaluation_case.scenario_file)
+                scenario_context_source = "current_bundle_fallback"
+            cases.append({
+                "model_name": report.model_name,
+                "mode": report.mode,
+                "split": report.split,
+                "evaluation_case": (
+                    evaluation_case.model_dump(mode="json") if evaluation_case is not None else None
+                ),
+                "scenario": scenario.model_dump(mode="json") if scenario is not None else None,
+                "scenario_context_source": scenario_context_source,
+                "result": result.model_dump(
+                    mode="json", exclude={"control_database", "model_calls"},
+                ),
+                "run_ids": run_ids,
+                "incident_workflow": incident_workflow,
+                "run_details": run_details,
+                "pipeline_events": pipeline_events,
+                "agent_sessions": agent_sessions,
+                "tool_calls": tool_calls,
+                "actions": actions,
+                "quarantined_records": quarantined_records,
+                "model_calls": [call.model_dump(mode="json") for call in model_calls],
+                "local_logs_available": bool(run_ids),
+            })
+
+    return json.dumps({
+        "format_version": 2,
+        "evaluation": {
+            "id": evaluation_id,
+            "started_at": saved.started_at.isoformat(),
+            "finished_at": saved.finished_at.isoformat(),
+            "requested_models": (
+                saved.requested_models if isinstance(saved, EvaluationComparison)
+                else [saved.model_name] if saved.model_name else []
+            ),
+            "error": saved.error if isinstance(saved, EvaluationComparison) else None,
+        },
+        "reports": [
+            report.model_dump(mode="json", exclude={"results"}) for report in reports
+        ],
+        "cases": cases,
+        "notice": (
+            "Inclui a especificação e configuração do cenário, resultados, etapas, findings, incidentes, "
+            "ações, chamadas às ferramentas, passos dos agentes e telemetria disponíveis. Não inclui "
+            "prompts/respostas brutas do modelo nem valores dos registos em quarentena; estes últimos "
+            "são representados por posição, regras, estado e ligações a duplicados exatos. Cenários antigos "
+            "sem snapshot guardado usam a definição atual, assinalada em scenario_context_source."
+        ),
+    }, indent=2, ensure_ascii=False)
 
 
 def _show_evaluation_progress(job: _EvaluationJob) -> None:
@@ -110,8 +264,8 @@ def render_evaluations(service: PipelineService) -> None:
             selected_models = st.multiselect(
                 "Modelos OpenAI", SUGGESTED_MODELS, default=[DEFAULT_MODEL], key="evaluation_models",
                 help=(
-                    "gpt-4.1-mini é o predefinido; gpt-6-luna é a opção económica para tarefas focadas; "
-                    "gpt-6.2-sol oferece maior capacidade com custo equilibrado."
+                    "gpt-6-luna é o predefinido e a opção económica para tarefas focadas; "
+                    "gpt-4.1-mini continua disponível; gpt-6.2-sol oferece maior capacidade."
                 ),
             )
             custom_models = st.text_input(
@@ -184,6 +338,13 @@ def render_evaluations(service: PipelineService) -> None:
         "Descarregar relatório de avaliação", saved.model_dump_json(indent=2),
         file_name=f"evaluation-{evaluation_id}.json", mime="application/json", key="evaluation_download",
     )
+    st.download_button(
+        "Descarregar logs completos da avaliação",
+        _build_evaluation_logs(saved, evaluation_id),
+        file_name=f"evaluation-{evaluation_id}-logs.json",
+        mime="application/json",
+        key=f"evaluation_logs_download_{evaluation_id}",
+    )
     if isinstance(saved, EvaluationComparison):
         if saved.error:
             st.error(f"Comparação interrompida: {saved.error}")
@@ -241,6 +402,7 @@ def _render_report(report: EvaluationReport, evaluation_id: str) -> None:
             "Cenário": result.scenario_id, "Aprovado": result.passed,
             "Duração": format_duration(result.duration_ms / 1000) if result.duration_ms is not None else "N/D",
             "Verificações falhadas": sum(not check.passed for check in result.checks),
+            "Retries de validação": sum(d.kind == "validation_retry" for d in result.agent_diagnostics),
             "Pedidos ao modelo": len(result.model_calls), "Erro": result.error_type,
         }
         for result in report.results
@@ -271,6 +433,21 @@ def _render_report(report: EvaluationReport, evaluation_id: str) -> None:
         )
         if result.error_message:
             st.caption(result.error_message)
+    if result.agent_diagnostics:
+        with st.expander("Diagnósticos dos agentes"):
+            st.dataframe([
+                {
+                    "Agente": diagnostic.agent,
+                    "Evento": (
+                        "Retry de validação"
+                        if diagnostic.kind == "validation_retry" else "Erro do modelo"
+                    ),
+                    "Tentativa": diagnostic.attempt_run_id,
+                    "Hora": diagnostic.timestamp.isoformat(),
+                    "Motivo": diagnostic.message,
+                }
+                for diagnostic in result.agent_diagnostics
+            ], hide_index=True, width="stretch")
     if result.control_database is None or not Path(result.control_database).is_file():
         st.info("Os dados detalhados deste caso não estão disponíveis; o relatório e a telemetria mantêm-se guardados.")
         return

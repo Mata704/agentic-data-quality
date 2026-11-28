@@ -17,6 +17,7 @@ from pydantic_ai.models import Model
 
 from data_quality_agent.evaluation.models import (
     AgentExpectation,
+    EvaluationAgentDiagnostic,
     EvaluationCase,
     EvaluationCaseResult,
     EvaluationCheck,
@@ -25,6 +26,7 @@ from data_quality_agent.evaluation.models import (
 )
 from data_quality_agent.harness.specialists import SpecialistReport
 from data_quality_agent.harness.team import AgentExecutionError
+from data_quality_agent.harness.model import INVESTIGATION_TIMEOUT_SECONDS, REQUEST_TIMEOUT_SECONDS
 from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.persistence.models import IncidentWorkflow
 from data_quality_agent.persistence.telemetry import TelemetryRepository
@@ -170,12 +172,10 @@ def _evaluate(
         error_type = None
         error_message = None
         agent_execution_failed = False
+        scenario = None
         try:
-            run = service.run(scenario_path, agent_model=model if with_agents and case.agent else None)
-            if with_agents and run.incident is not None:
-                workflow = service.incidents.get_for_run(run.run_id)
-                if workflow is not None:
-                    service.wait_for_background_actions(workflow.incident_id)
+            scenario = load_scenario(scenario_path)
+            run = service.run(scenario, agent_model=model if with_agents and case.agent else None)
             run_id = run.run_id
         except AgentExecutionError as error:
             # A model failure is a failed case, not a failure of the evaluation harness.
@@ -190,6 +190,7 @@ def _evaluate(
             )]
             results.append(EvaluationCaseResult(
                 scenario_id=case.scenario_id, passed=False, run_id=None, checks=checks,
+                evaluation_case=case, scenario=scenario,
                 error_type=type(error).__name__,
                 error_message=str(error),
                 duration_ms=(perf_counter() - started) * 1000, control_database=control_database,
@@ -199,12 +200,33 @@ def _evaluate(
                 break
             continue
 
+        if with_agents and run is not None:
+            workflow = service.incidents.get_for_run(run_id)
+            if workflow is not None:
+                try:
+                    service.wait_for_background_actions(
+                        workflow.incident_id,
+                        timeout=INVESTIGATION_TIMEOUT_SECONDS + REQUEST_TIMEOUT_SECONDS,
+                    )
+                except AgentExecutionError as error:
+                    agent_execution_failed = True
+                    error_type = type(error).__name__
+                    error_message = "\n".join(filter(None, (error_message, str(error))))
+                    run_id = error.run_id
+                    run = service.runs.get_run(run_id)
+                except (OSError, RuntimeError, TimeoutError, ValueError, sqlite3.Error) as error:
+                    agent_execution_failed = False
+                    error_type = type(error).__name__
+                    error_message = "\n".join(filter(None, (error_message, str(error))))
+
         if run is None:
             checks = [EvaluationCheck(
                 name="execution", passed=False, expected="persisted run", actual="missing",
             )]
             results.append(EvaluationCaseResult(
                 scenario_id=case.scenario_id, passed=False, run_id=run_id, checks=checks,
+                evaluation_case=case, scenario=scenario,
+                agent_diagnostics=_agent_diagnostics(service, run_id) if run_id else [],
                 error_type=error_type,
                 error_message=error_message,
                 duration_ms=(perf_counter() - started) * 1000, control_database=control_database,
@@ -246,7 +268,9 @@ def _evaluate(
         case_passed = all(check.passed for check in checks)
         results.append(EvaluationCaseResult(
             scenario_id=case.scenario_id, passed=case_passed, run_id=run_id,
-            checks=checks, error_type=error_type,
+            checks=checks, evaluation_case=case, scenario=scenario,
+            agent_diagnostics=_agent_diagnostics(service, run_id),
+            error_type=error_type,
             error_message=error_message,
             duration_ms=(perf_counter() - started) * 1000, control_database=control_database,
             model_calls=TelemetryRepository(service.database).list_calls(),
@@ -254,6 +278,27 @@ def _evaluate(
         if stop_on_error and error_type and not agent_execution_failed:
             break
     return results
+
+
+def _agent_diagnostics(service: PipelineService, run_id: str) -> list[EvaluationAgentDiagnostic]:
+    workflow = service.incidents.get_for_run(run_id)
+    attempt_ids = (
+        [attempt.run_id for attempt in service.incidents.list_attempts(workflow.incident_id)]
+        if workflow is not None else [run_id]
+    )
+    return [
+        EvaluationAgentDiagnostic(
+            attempt_run_id=attempt_id,
+            timestamp=step.timestamp,
+            agent=step.agent,
+            kind=step.kind,
+            message=step.message,
+        )
+        for attempt_id in attempt_ids
+        for session in service.incidents.list_sessions(attempt_id)
+        for step in service.incidents.list_steps(session.session_id)
+        if step.kind in {"validation_retry", "model_error"}
+    ]
 
 
 def _agent_checks(

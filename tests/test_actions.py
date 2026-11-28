@@ -78,6 +78,25 @@ def test_quarantine_cannot_fix_batch_level_rules(tmp_path: Path) -> None:
     assert service.actions.list_actions(run_id) == []
 
 
+def test_quarantine_rejects_conflicting_duplicate_keys(tmp_path: Path) -> None:
+    from data_quality_agent.simulator.engine import load_pipeline, load_scenario
+    from data_quality_agent.simulator.input_data import load_records
+
+    service = PipelineService(tmp_path / "history.sqlite3")
+    scenario = load_scenario(SCENARIOS_DIR / "healthy.json")
+    records = load_records(load_pipeline(scenario.pipeline_id), scenario.seed, None)
+    conflicting_copy = dict(records[0])
+    conflicting_copy["amount"] = conflicting_copy["amount"] + 1
+    records.append(conflicting_copy)
+    run = service.run(scenario, input_records=records)
+    service.incidents.start_session("session", run.run_id)
+
+    with pytest.raises(PolicyDenied, match="conflicting records"):
+        service.quarantine_failed_records(run.run_id, requested_by="test")
+
+    assert service.actions.list_actions(run.run_id) == []
+
+
 def test_the_same_action_runs_once_on_an_attempt(tmp_path: Path) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     run_id = investigating(service, "few_invalid_records.json")

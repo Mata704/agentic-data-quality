@@ -18,9 +18,12 @@ def test_deterministic_evaluation_checks_all_versioned_scenarios(tmp_path: Path)
 
     assert report.mode == "deterministic"
     assert report.split == "all"
-    assert report.schema_version == 2
-    assert report.passed_cases == 6
+    assert report.schema_version == 4
+    assert report.passed_cases == 8
     assert report.failed_cases == 0
+    assert all(
+        result.evaluation_case is not None and result.scenario is not None for result in report.results
+    )
     assert {result.scenario_id for result in report.results} == {
         case.scenario_id for case in load_cases()
     }
@@ -67,7 +70,7 @@ def test_evaluation_report_history_and_case_logs_survive_a_new_session(tmp_path:
 def test_model_selection_ignores_environment_model_and_validates_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI_MODEL", "ignored-model")
-    assert configured_model() == "openai:gpt-4.1-mini"
+    assert configured_model() == "openai:gpt-6-luna"
     assert configured_model(" custom-model ") == "openai:custom-model"
     with pytest.raises(ValueError):
         validate_model_name("openai:gpt-4.1")
@@ -173,6 +176,42 @@ def test_agent_execution_failure_is_a_failed_case_and_evaluation_continues(
     assert report.failed_cases == 1
     assert report.results[0].error_type == "AgentExecutionError"
     assert report.results[1].passed
+
+
+def test_agent_failure_waits_for_actions_and_includes_retry_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = next(case for case in load_cases() if case.scenario_id == "orders-few-invalid")
+    original_run = PipelineService.run
+    waited: list[tuple[str, float]] = []
+
+    def fail_after_recording_retry(service, scenario, **kwargs):
+        run = original_run(service, scenario)
+        workflow = service.incidents.get_for_run(run.run_id)
+        assert workflow is not None
+        session_id = "evaluation-error-session"
+        service.incidents.start_session(session_id, run.run_id, "openai:test-model")
+        service.incidents.append_step(
+            session_id, "investigation", "validation_retry", "Use row_quality_violation.",
+        )
+        raise AgentExecutionError(run.run_id, "UnexpectedModelBehavior: output retries exhausted")
+
+    def wait_for_actions(service, incident_id: str, *, timeout: float) -> None:
+        waited.append((incident_id, timeout))
+
+    monkeypatch.setattr(PipelineService, "run", fail_after_recording_retry)
+    monkeypatch.setattr(PipelineService, "wait_for_background_actions", wait_for_actions)
+    report = evaluate_cases(
+        with_agents=True, model="openai:test-model", scenario_ids=[case.scenario_id], workdir=tmp_path,
+    )
+
+    [result] = report.results
+    assert result.error_type == "AgentExecutionError"
+    assert waited and waited[0][1] >= 240
+    assert [
+        (diagnostic.agent, diagnostic.kind, diagnostic.message)
+        for diagnostic in result.agent_diagnostics
+    ] == [("investigation", "validation_retry", "Use row_quality_violation.")]
 
 
 def test_cli_rejects_too_many_models(capsys: pytest.CaptureFixture[str]) -> None:

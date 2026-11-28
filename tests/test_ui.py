@@ -1,13 +1,18 @@
 from pathlib import Path
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Event
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from data_quality_agent.persistence import Database, RunRepository
+from data_quality_agent.evaluation.models import (
+    EvaluationAgentDiagnostic,
+    EvaluationCaseResult,
+    EvaluationReport,
+)
 from data_quality_agent.evaluation.storage import EvaluationRepository
 from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.persistence.models import ModelCall
@@ -17,6 +22,7 @@ from data_quality_agent.simulator.engine import DATASETS_DIR, SCENARIOS_DIR, Pip
 from data_quality_agent.simulator.destination import SQLiteDestination
 from data_quality_agent.service import PipelineService
 from data_quality_agent.simulator.models import EventKind, PipelineEvent, StageName
+from data_quality_agent.ui.evaluations import _build_evaluation_logs
 from data_quality_agent.ui.view_model import RunTracker, StepState, group_runs, run_metrics
 
 APP_PATH = Path(__file__).parents[1] / "src" / "data_quality_agent" / "ui" / "app.py"
@@ -259,10 +265,10 @@ def test_ui_runs_evaluations_and_loads_persisted_history(
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.radio(key="workspace_page").set_value("Avaliação").run()
     assert app.multiselect(key="evaluation_models").options == [
-        "gpt-4.1-mini", "gpt-6-luna", "gpt-6.2-sol",
+        "gpt-6-luna", "gpt-4.1-mini", "gpt-6.2-sol",
     ]
     app.multiselect(key="evaluation_cases").set_value(["healthy-orders"])
-    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-6-luna"])
+    app.multiselect(key="evaluation_models").set_value(["gpt-6-luna", "gpt-4.1-mini"])
     app.text_input(key="evaluation_custom_models").set_value("my-custom-model")
     app.button(key="execute_evaluation").click().run()
 
@@ -271,12 +277,16 @@ def test_ui_runs_evaluations_and_loads_persisted_history(
     assert app.status[0].state == "complete"
     [evaluation] = EvaluationRepository(Database(database)).list_reports()
     assert [item.model_name for item in evaluation[1].reports] == [
-        "openai:gpt-4.1-mini", "openai:gpt-6-luna", "openai:my-custom-model",
+        "openai:gpt-6-luna", "openai:gpt-4.1-mini", "openai:my-custom-model",
     ]
     assert all(item.passed_cases == 1 for item in evaluation[1].reports)
     assert not any(widget.key == "evaluation_agents" for widget in app.checkbox)
     assert RunRepository(Database(database)).list_runs() == []
     assert any("Timeline" in markdown.value for markdown in app.markdown)
+    assert any(
+        button.label == "Descarregar logs completos da avaliação"
+        for button in app.get("download_button")
+    )
 
     previous_id = evaluation[0]
     app.button(key="execute_evaluation").click().run()
@@ -290,6 +300,116 @@ def test_ui_runs_evaluations_and_loads_persisted_history(
     fresh.radio(key="workspace_page").set_value("Avaliação").run()
     assert not fresh.exception
     assert fresh.selectbox(key="selected_evaluation").value == reports[0][0]
+
+
+def test_evaluation_logs_export_includes_persisted_case_diagnostics(tmp_path: Path) -> None:
+    database_path = tmp_path / "case" / "control.sqlite3"
+    service = PipelineService(database_path)
+    run = service.run(SCENARIOS_DIR / "duplicate_and_invalid_records.json")
+    service.incidents.start_session("test-session", run.run_id)
+    service.quarantine_failed_records(run.run_id, requested_by="remediation")
+    AuditRepository(service.database).record(
+        agent="investigation",
+        tool="get_run_summary",
+        source="local",
+        arguments={"run_id": run.run_id},
+        run_id=run.run_id,
+        outcome="ok",
+        detail="Run summary returned.",
+        duration_ms=2,
+    )
+    TelemetryRepository(service.database).record(ModelCall(
+        session_id=None,
+        run_id=run.run_id,
+        agent="investigation",
+        model_name="openai:test-model",
+        provider="openai",
+        started_at=run.events[0].timestamp,
+        duration_ms=120,
+        outcome="error",
+        input_tokens=25,
+        output_tokens=3,
+    ))
+    now = datetime.now(timezone.utc)
+    report = EvaluationReport(
+        mode="agents",
+        model_name="openai:test-model",
+        started_at=now,
+        finished_at=now,
+        passed_cases=0,
+        failed_cases=1,
+        results=[
+            EvaluationCaseResult(
+                scenario_id="orders-duplicate-and-invalid",
+                passed=False,
+                run_id=run.run_id,
+                checks=[],
+                control_database=str(database_path),
+            ),
+        ],
+    )
+
+    exported = json.loads(_build_evaluation_logs(report, "evaluation-test"))
+
+    assert exported["evaluation"]["id"] == "evaluation-test"
+    assert exported["reports"][0]["failed_cases"] == 1
+    [case] = exported["cases"]
+    assert case["pipeline_events"]
+    assert case["evaluation_case"]["agent"]["output_count"] == 39
+    assert case["scenario"]["faults"][0]["kind"] == "duplicate_row"
+    assert case["scenario_context_source"] == "current_bundle_fallback"
+    assert case["run_details"][0]["summary"]["status"] == "blocked"
+    assert case["run_details"][0]["stages"]
+    assert {finding["rule_id"] for finding in case["run_details"][0]["findings"]} == {
+        "unique-order", "valid-amount",
+    }
+    assert case["run_details"][0]["pipeline_definition"]["remediation"]["max_quarantine_fraction"] == 0.05
+    assert case["incident_workflow"]["latest_run_id"] in case["run_ids"]
+    assert case["tool_calls"][0]["tool"] == "get_run_summary"
+    assert case["model_calls"][0]["outcome"] == "error"
+    assert [item["position"] for item in case["quarantined_records"]] == [12, 40]
+    assert case["quarantined_records"][1]["exact_duplicate_of_positions"] == [1]
+    assert all("record" not in item for item in case["quarantined_records"])
+    assert case["local_logs_available"] is True
+    assert "control_database" not in case["result"]
+    assert "prompts/respostas brutas" in exported["notice"]
+
+
+def test_ui_displays_model_validation_retry_diagnostics(ui_database: Path) -> None:
+    now = datetime.now(timezone.utc)
+    report = EvaluationReport(
+        mode="agents",
+        split="held_out",
+        model_name="openai:test-model",
+        started_at=now,
+        finished_at=now,
+        passed_cases=0,
+        failed_cases=1,
+        results=[
+            EvaluationCaseResult(
+                scenario_id="orders-schema-drift",
+                passed=False,
+                run_id="run-test",
+                checks=[],
+                agent_diagnostics=[
+                    EvaluationAgentDiagnostic(
+                        attempt_run_id="run-test",
+                        timestamp=now,
+                        agent="investigation",
+                        kind="validation_retry",
+                        message="Select schema_contract_mismatch.",
+                    ),
+                ],
+            ),
+        ],
+    )
+    EvaluationRepository(Database(ui_database)).save(report)
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.radio(key="workspace_page").set_value("Avaliação").run()
+
+    assert not app.exception
+    expander = next(item for item in app.expander if item.label == "Diagnósticos dos agentes")
+    assert "Select schema_contract_mismatch." in expander.dataframe[0].value["Motivo"].tolist()
 
 
 def test_ui_hides_execution_button_while_evaluation_is_active(
@@ -313,7 +433,7 @@ def test_ui_rejects_more_than_three_evaluation_models(
     monkeypatch.setattr("data_quality_agent.ui.evaluations.configured_model", lambda name: f"openai:{name}")
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.radio(key="workspace_page").set_value("Avaliação").run()
-    app.multiselect(key="evaluation_models").set_value(["gpt-4.1-mini", "gpt-6-luna", "gpt-6.2-sol"])
+    app.multiselect(key="evaluation_models").set_value(["gpt-6-luna", "gpt-4.1-mini", "gpt-6.2-sol"])
     app.text_input(key="evaluation_custom_models").set_value("extra-model")
     app.button(key="execute_evaluation").click().run()
     assert any("três modelos" in error.value for error in app.error)

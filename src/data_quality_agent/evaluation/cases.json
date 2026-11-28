@@ -110,6 +110,44 @@
         "output_count": 38,
         "required_roles": ["investigation", "remediation", "verification"]
       }
+    },
+    {
+      "scenario_id": "orders-duplicate-record",
+      "scenario_file": "duplicate_records.json",
+      "split": "development",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": ["unique-order"],
+      "agent": {
+        "cause_code": "row_quality_violation",
+        "required_evidence_tools": ["get_quality_findings"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "resolved",
+        "expected_action": "quarantine_failed_records",
+        "expected_action_requests": ["quarantine_failed_records"],
+        "output_count": 40,
+        "required_roles": ["investigation", "remediation", "verification"]
+      }
+    },
+    {
+      "scenario_id": "orders-duplicate-and-invalid",
+      "scenario_file": "duplicate_and_invalid_records.json",
+      "split": "held_out",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": ["unique-order", "valid-amount"],
+      "agent": {
+        "cause_code": "row_quality_violation",
+        "required_evidence_tools": ["get_quality_findings"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "resolved",
+        "expected_action": "quarantine_failed_records",
+        "expected_action_requests": ["quarantine_failed_records"],
+        "output_count": 39,
+        "required_roles": ["investigation", "remediation", "verification"]
+      }
     }
   ]
 }

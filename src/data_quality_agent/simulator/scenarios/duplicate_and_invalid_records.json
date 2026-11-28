@@ -1,0 +1,10 @@
+{
+  "scenario_id": "orders-duplicate-and-invalid",
+  "description": "One exact duplicate and one invalid order; both fit below the 5% quarantine limit.",
+  "pipeline_id": "orders_daily",
+  "seed": 74,
+  "faults": [
+    {"kind": "duplicate_row", "row_index": 1},
+    {"kind": "set_value", "row_index": 12, "field": "amount", "value": -5.0}
+  ]
+}

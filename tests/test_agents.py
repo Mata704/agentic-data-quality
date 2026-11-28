@@ -9,10 +9,11 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai import ModelRetry
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RequestUsage
 
 from data_quality_agent.evaluation import evaluate_cases
-from data_quality_agent.harness.specialists import Observed
+from data_quality_agent.harness.specialists import Observed, check_report
 from data_quality_agent.harness.team import AgentExecutionError, AgentTeam
 from data_quality_agent.mcp.server import build_server
 from data_quality_agent.persistence.audit import AuditRepository
@@ -203,6 +204,58 @@ def test_model_cannot_resolve_an_unrecovered_incident(tmp_path: Path) -> None:
     assert service.runs.get_output(summary.run_id) == []
 
 
+def test_output_validation_retry_is_logged_with_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_check = check_report
+    rejected = False
+
+    def reject_once(role, report, observed):
+        nonlocal rejected
+        if role == "investigation" and not rejected:
+            rejected = True
+            return "Use the observed row-level findings to set the cause code."
+        return original_check(role, report, observed)
+
+    monkeypatch.setattr("data_quality_agent.harness.team.check_report", reject_once)
+    service = PipelineService(tmp_path / "history.sqlite3")
+    run = service.run(SCENARIOS_DIR / "quality_issues.json", agent_model=scripted_model())
+    [session] = service.incidents.list_sessions(run.run_id)
+    retries = [
+        step for step in service.incidents.list_steps(session.session_id)
+        if step.kind == "validation_retry"
+    ]
+
+    assert rejected
+    assert [(step.agent, step.message) for step in retries] == [
+        ("investigation", "Use the observed row-level findings to set the cause code."),
+    ]
+
+
+def test_unexpected_model_behavior_is_logged_with_the_failing_agent(tmp_path: Path) -> None:
+    def fail_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        tool_names = {tool.name for tool in info.function_tools}
+        if "ask_investigation" in tool_names:
+            return ModelResponse(parts=[ToolCallPart(
+                "ask_investigation", {"task": "Inspect the current quality findings."},
+            )])
+        raise UnexpectedModelBehavior("Exceeded maximum output retries (2)")
+
+    service = PipelineService(tmp_path / "history.sqlite3")
+    with pytest.raises(AgentExecutionError) as error:
+        service.run(SCENARIOS_DIR / "quality_issues.json", agent_model=FunctionModel(fail_model))
+
+    [session] = service.incidents.list_sessions(error.value.run_id)
+    errors = [
+        step for step in service.incidents.list_steps(session.session_id)
+        if step.kind == "model_error"
+    ]
+    assert errors
+    assert any(
+        step.agent == "investigation" and "UnexpectedModelBehavior" in step.message for step in errors
+    )
+
+
 def test_mcp_description_and_schema_reach_the_model_tool_definition(tmp_path: Path) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
 
@@ -381,22 +434,36 @@ def test_team_records_each_request_once_across_action_attempts(tmp_path: Path) -
     assert {call.session_id for call in calls} == {session.session_id}
 
 
-def test_quarantine_delivers_the_rest_and_records_never_reach_the_agents(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("scenario", "expected_output", "expected_records"),
+    [
+        ("duplicate_records.json", 40, [(40, ["unique-order"], "held")]),
+        (
+            "duplicate_and_invalid_records.json",
+            39,
+            [(12, ["valid-amount"], "held"), (40, ["unique-order"], "held")],
+        ),
+    ],
+)
+def test_quarantine_delivers_the_rest_and_records_never_reach_the_agents(
+    tmp_path: Path,
+    scenario: str,
+    expected_output: int,
+    expected_records: list[tuple[int, list[str], str]],
+) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     seen: list[str] = []
     blocked = service.run(
-        SCENARIOS_DIR / "few_invalid_records.json",
+        SCENARIOS_DIR / scenario,
         agent_model=scripted_model(action="quarantine_failed_records", seen=seen),
     )
     service.wait_for_background_actions(blocked.run_id)
     workflow = service.incidents.get_for_run(blocked.run_id)
     assert workflow.status == "resolved"
     delivered = service.runs.get_run(workflow.latest_run_id)
-    assert len(delivered.output_records) == 38
+    assert len(delivered.output_records) == expected_output
     held = service.actions.list_failed_records(blocked.run_id)
-    assert [(item.position, item.rule_ids, item.status) for item in held] == [
-        (7, ["valid-amount"], "held"), (12, ["valid-status"], "held"),
-    ]
+    assert [(item.position, item.rule_ids, item.status) for item in held] == expected_records
     # Humans can review the held-back records; the agents only saw rules, counts and positions.
     assert seen and not any(re.search(r"ORD-\d", text) for text in seen)
 

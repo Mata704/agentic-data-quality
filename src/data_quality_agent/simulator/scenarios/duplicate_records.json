@@ -1,0 +1,9 @@
+{
+  "scenario_id": "orders-duplicate-record",
+  "description": "One exact duplicate order in an otherwise valid batch.",
+  "pipeline_id": "orders_daily",
+  "seed": 73,
+  "faults": [
+    {"kind": "duplicate_row", "row_index": 1}
+  ]
+}

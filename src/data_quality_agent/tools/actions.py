@@ -46,8 +46,9 @@ class RemediationActions:
         self._source_status_reader = reader
 
     async def retry_ingestion(self, run_id: str) -> dict[str, Any]:
-        """Schedule a new ingestion attempt and return without waiting for its result.
-        The team resumes when the result is available."""
+        """Schedule a retry only for a failed pipeline run when its source is operational or degraded
+        and the retry budget remains. Never use this for a quality-blocked batch. Returns immediately;
+        the team resumes when the result is available."""
         status = await self._source_status(run_id)
         return self._done(
             self.executor.schedule_retry_ingestion(
@@ -56,10 +57,11 @@ class RemediationActions:
         )
 
     async def quarantine_failed_records(self, run_id: str) -> dict[str, Any]:
-        """Hold back only the records of a blocked attempt that failed row-level rules, and process the
-        rest as a scheduled attempt that goes through every quality rule again before delivery. Allowed only
-        within the pipeline's quarantine limit and if no failed rule concerns the whole batch.
-        Held-back records are kept for people to review. Returns the pending action."""
+        """Exclude row-level failures, including exact duplicate copies, from the next delivery and
+        rerun every quality rule on the rest. Allowed only within the pipeline's limit, measured over
+        distinct failed rows, and when no batch-level rule failed. Conflicting duplicates are denied.
+        Excluded records remain held for human review; this does not permanently delete them.
+        Returns the pending action."""
         return self._done(self.executor.schedule_quarantine(
             run_id, requested_by=self.requested_by, session_id=self.session_id,
         ))
