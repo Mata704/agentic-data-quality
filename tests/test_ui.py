@@ -232,6 +232,11 @@ def test_rule_change_ui_requires_attestation_and_a_second_approver(ui_database: 
 
     assert not app.exception
     assert service.rule_changes.list_for_incident(incident_id)[0].status == "executed"
+    assert any("30 → 25" in warning.value for warning in app.warning)
+    assert any(
+        "não reavalia o lote" in warning.value
+        for warning in app.warning
+    )
     active_rule = next(
         rule for rule in service.current_pipeline("orders_daily").rules if rule.rule_id == "minimum-volume"
     )

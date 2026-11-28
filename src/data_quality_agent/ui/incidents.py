@@ -158,7 +158,10 @@ def _render_rule_approvals(service: PipelineService, incident_id: str, pipeline_
     ]
     if options:
         st.markdown("#### Pedir alteração de regra")
-        st.caption("Com aprovação, o limite aplica-se a novas execuções; as tentativas antigas mantêm as regras originais.")
+        st.caption(
+            "Com aprovação, o limite aplica-se a novas execuções; as tentativas antigas mantêm as regras "
+            "originais. Repetir a investigação não volta a executar o lote."
+        )
         rule_id = st.selectbox(
             "Regra", [rule.rule_id for rule in options], key=f"rule_choice_{incident_id}",
             format_func=lambda value: next(f"{rule.name} ({value})" for rule in options if rule.rule_id == value),
@@ -238,6 +241,28 @@ def _render_rule_approvals(service: PipelineService, incident_id: str, pipeline_
                         st.rerun()
 
 
+def _rule_threshold_changes_since_run(service: PipelineService, result: PipelineRun) -> list[str]:
+    summary = service.runs.get_summary(result.run_id)
+    if summary is None:
+        return []
+    historical = service.runs.get_pipeline(result.pipeline_id, summary.pipeline_version)
+    if historical is None:
+        return []
+    active = service.current_pipeline(result.pipeline_id)
+    historical_rules = {rule.rule_id: rule for rule in historical.rules}
+    changes: list[str] = []
+    for rule in active.rules:
+        previous = historical_rules.get(rule.rule_id)
+        if previous is None:
+            continue
+        for attribute in ("minimum_count", "maximum_delay_minutes"):
+            old_value = getattr(previous, attribute)
+            new_value = getattr(rule, attribute)
+            if old_value != new_value:
+                changes.append(f"{rule.name} ({rule.rule_id}): {old_value} → {new_value}")
+    return changes
+
+
 def render_incident(service: PipelineService, result: PipelineRun) -> None:
     incident = service.incidents.get_for_run(result.run_id)
     if incident is None:
@@ -268,6 +293,14 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
     if latest is None:
         st.info("A tentativa mais recente está em processamento.")
         return
+    changed_thresholds = _rule_threshold_changes_since_run(service, latest)
+    if changed_thresholds:
+        st.warning(
+            "Esta tentativa usou limites anteriores: " + "; ".join(changed_thresholds) + ". "
+            "Iniciar/repetir a investigação analisa os resultados guardados e não reavalia o lote. "
+            "Para aplicar os limites aprovados, inicia uma nova execução da pipeline; ela ficará "
+            "registada como uma execução distinta."
+        )
 
     completed_action_session = service.incidents.waiting_session_for_result(incident.incident_id, latest.run_id)
     sessions = [
