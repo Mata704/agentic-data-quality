@@ -190,6 +190,38 @@ def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) 
             or not report.follow_up_question.strip()
         ):
             return "needs_evidence requires non-empty missing_evidence and a focused follow_up_question."
+        request = " ".join([*report.missing_evidence, report.follow_up_question]).casefold()
+        if "budget" in request or "orçamento" in request or "orcamento" in request:
+            return (
+                "The retry budget is checked by the action policy and is not exposed by investigation "
+                "tools. Do not request it as follow-up evidence; report unresolved if it remains unknown."
+            )
+        source_status = observed.tool_results.get("get_source_status", {})
+        freshness = source_status.get("retry_freshness", {})
+        source_system = source_status.get("system_id")
+        requests_source_status = (
+            "get_source_status" in request
+            or "retry_freshness" in request
+            or "source status" in request
+            or "status da fonte" in request
+            or "status da origem" in request
+            or (
+                isinstance(source_system, str)
+                and source_system.casefold() in request
+                and any(term in request for term in ("status", "fresh", "fres", "availability", "disponib"))
+            )
+        )
+        if (
+            not observed.requires_correction
+            and isinstance(freshness, dict)
+            and freshness.get("fresh") is False
+            and requests_source_status
+        ):
+            return (
+                "The current attempt already has a source-status snapshot marked stale. Investigation "
+                "cannot refresh that owner-published snapshot; do not request the same status again. "
+                "Return unresolved and escalate for a fresh external status."
+            )
         return None
     if isinstance(report, RemediationUnresolved) and observed.requires_correction:
         return (

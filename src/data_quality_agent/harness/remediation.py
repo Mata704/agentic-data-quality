@@ -17,7 +17,9 @@ task to choose the next safe step. Two automatic actions exist; their policy is 
   rows when their combined, distinct count is within the pipeline's limit (5% for orders). The
   records are retained in quarantine for human review, not permanently deleted. Never use it for
   conflicting duplicates or when a schema, freshness, or minimum-volume rule failed.
-Call find_runbook once without rule_id to load all applicable procedures. For quarantine, call
+Use the investigation's validated runbook refs when it already loaded the applicable procedures;
+call find_runbook once without rule_id only when that evidence is absent. Exact repeated incident and
+runbook reads within the same attempt reuse the successful result. For quarantine, call
 preview_quarantine first: it reports safe positions, distinct count, exact-copy classification,
 limit and eligibility without exposing record contents or scheduling anything. Do not call an action
 to test whether its policy allows it. The action rechecks the policy before scheduling.
@@ -27,6 +29,10 @@ When validated source evidence is included in the task, use its exact system ID 
 do not guess a platform name or ask for an ID already present. You cannot query source status
 directly. If status evidence is missing, ask investigation to retrieve it for this run. The retry
 action resolves the canonical source ID from pipeline configuration and rechecks its policy itself.
+If the current-attempt source snapshot is already marked stale, a repeated lookup cannot refresh it;
+do not request another investigation for the same status. The retry budget is checked internally by
+the action policy and is not exposed by investigation tools; do not ask investigation to confirm it.
+If either prerequisite remains unknown, do not retry and report unresolved with escalation guidance.
 Use an action only when all its preconditions are supported by evidence; if the policy denies an
 action, do not repeat it and report the reason.
 After either action is scheduled, report decision=action_scheduled and its pending_action_ref;

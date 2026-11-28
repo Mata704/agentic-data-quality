@@ -402,6 +402,55 @@ def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> Non
     )
 
 
+def test_remediation_cannot_request_unavailable_retry_evidence() -> None:
+    stale_source = Observed(
+        refs={"source:1"},
+        tools={"get_source_status"},
+        tool_results={
+            "get_source_status": {
+                "system_id": "orders-export-api",
+                "retry_freshness": {"fresh": False},
+            },
+        },
+    )
+    stale_status_request = RemediationNeedsEvidence(
+        role="remediation",
+        summary="The source snapshot is old.",
+        evidence_refs=["source:1"],
+        recommendation="Wait for a fresh source status.",
+        decision="needs_evidence",
+        missing_evidence=["Current status for orders-export-api."],
+        follow_up_question="Is orders-export-api currently available?",
+    )
+    assert "already has a source-status snapshot marked stale" in check_report(
+        "remediation", stale_status_request, stale_source,
+    )
+
+    retry_budget_request = RemediationNeedsEvidence(
+        role="remediation",
+        summary="The retry budget is unknown.",
+        evidence_refs=["source:1"],
+        recommendation="Confirm the retry budget.",
+        decision="needs_evidence",
+        missing_evidence=["Remaining retry budget."],
+        follow_up_question="Is there retry budget left?",
+    )
+    assert "not exposed by investigation tools" in check_report(
+        "remediation", retry_budget_request, Observed(refs={"source:1"}),
+    )
+
+    missing_status_request = RemediationNeedsEvidence(
+        role="remediation",
+        summary="The source status is missing.",
+        evidence_refs=["run:1"],
+        recommendation="Retrieve the source status.",
+        decision="needs_evidence",
+        missing_evidence=["Source status for this run."],
+        follow_up_question="What source status is available?",
+    )
+    assert check_report("remediation", missing_status_request, Observed(refs={"run:1"})) is None
+
+
 def test_orchestrator_does_not_count_a_scheduled_action_as_executed() -> None:
     scheduled = RemediationActionScheduled(
         role="remediation",
@@ -563,6 +612,124 @@ def test_remediation_can_cite_validated_investigation_evidence(tmp_path: Path) -
     assert investigation_ref is not None
     assert not team.observed["remediation"].pending_actions
     assert not any(agent == "remediation" and kind == "validation_retry" for agent, kind, _ in steps)
+
+
+def test_attempt_evidence_refs_survive_followups_and_repeat_reads_use_cache(tmp_path: Path) -> None:
+    service = PipelineService(tmp_path / "history.sqlite3")
+    run = service.run(SCENARIOS_DIR / "quality_issues.json")
+    investigation_count = 0
+    remediation_count = 0
+    initial_refs: list[str] = []
+    followup_ref: str | None = None
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal investigation_count, remediation_count, followup_ref
+        names = {tool.name for tool in info.function_tools}
+        returned = {
+            part.tool_name: content(part.content)
+            for message in messages if isinstance(message, ModelRequest)
+            for part in message.parts if isinstance(part, ToolReturnPart) and part.tool_name in names
+        }
+        output_name = info.output_tools[0].name
+
+        if "get_batch_profile" in names:
+            if investigation_count == 0:
+                reads = {
+                    "get_incident": {"run_id": run.run_id},
+                    "find_runbook": {"run_id": run.run_id},
+                }
+                missing = [
+                    ToolCallPart(name, arguments)
+                    for name, arguments in reads.items() if name not in returned
+                ]
+                if missing:
+                    return ModelResponse(parts=missing)
+                investigation_count += 1
+                initial_refs.extend(value["tool_ref"] for value in returned.values())
+            else:
+                if "get_run_summary" not in returned:
+                    return ModelResponse(parts=[ToolCallPart(
+                        "get_run_summary", {"run_id": run.run_id},
+                    )])
+                investigation_count += 1
+                followup_ref = returned["get_run_summary"]["tool_ref"]
+            return ModelResponse(parts=[ToolCallPart(output_name, {
+                "role": "investigation",
+                "summary": "The current attempt has row-quality findings.",
+                "cause_code": "row_quality_violation",
+                "uncertainty_codes": ["root_cause_unconfirmed"],
+                "uncertainties": ["The upstream cause is not established by current evidence."],
+                "evidence_refs": (
+                    initial_refs if investigation_count == 1 else [followup_ref]
+                ),
+                "recommendation": "The batch requires correction.",
+                "decision": "complete",
+            })])
+
+        reads = {
+            "get_incident": {"run_id": run.run_id},
+            "find_runbook": {"run_id": run.run_id},
+        }
+        missing = [
+            ToolCallPart(name, arguments)
+            for name, arguments in reads.items() if name not in returned
+        ]
+        if missing:
+            return ModelResponse(parts=missing)
+        remediation_count += 1
+        refs = [value["tool_ref"] for value in returned.values()]
+        if remediation_count == 1:
+            output_name = next(
+                tool.name for tool in info.output_tools if "RemediationNeedsEvidence" in tool.name
+            )
+            return ModelResponse(parts=[ToolCallPart(output_name, {
+                "role": "remediation",
+                "summary": "The attempt summary is needed to complete the assessment.",
+                "evidence_refs": [*initial_refs, *refs],
+                "recommendation": "Retrieve the current attempt summary.",
+                "decision": "needs_evidence",
+                "missing_evidence": ["Current attempt summary."],
+                "follow_up_question": "What does the current attempt summary report?",
+            })])
+
+        assert followup_ref is not None
+        output_name = next(
+            tool.name for tool in info.output_tools if "RemediationAwaitingCorrection" in tool.name
+        )
+        return ModelResponse(parts=[ToolCallPart(output_name, {
+            "role": "remediation",
+            "summary": "A corrected batch is required.",
+            "evidence_refs": [*initial_refs, followup_ref, *refs],
+            "recommendation": "Submit a corrected batch.",
+            "decision": "awaiting_correction",
+        })])
+
+    steps: list[tuple[str, str, str]] = []
+    team = AgentTeam(
+        FunctionModel(respond), service.runs, None, run.run_id,
+        lambda agent, kind, message: steps.append((agent, kind, message)),
+    )
+
+    async def investigate_with_followup() -> RemediationAwaitingCorrection:
+        await team.ask("investigation", "Inspect the current quality findings.")
+        await team.ask("remediation", "Choose the next safe step.")
+        await team.ask("investigation", "Retrieve the current attempt summary.")
+        result = await team.ask("remediation", "Complete the assessment.")
+        assert isinstance(result, RemediationAwaitingCorrection)
+        return result
+
+    final = asyncio.run(investigate_with_followup())
+
+    assert set(initial_refs) <= set(final.evidence_refs)
+    assert followup_ref in final.evidence_refs
+    calls = AuditRepository(service.database).list_calls(run_id=run.run_id)
+    assert [(call.agent, call.tool) for call in calls] == [
+        ("investigation", "get_incident"),
+        ("investigation", "find_runbook"),
+        ("investigation", "get_run_summary"),
+    ]
+    assert sum(kind == "tool_reused" for _, kind, _ in steps) == 4
+    assert not any(kind == "validation_retry" for _, kind, _ in steps)
 
 
 def test_model_cannot_resolve_an_unrecovered_incident(tmp_path: Path) -> None:
