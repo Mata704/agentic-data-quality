@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from data_quality_agent.harness.orchestrator import OrchestrationResult
+from data_quality_agent.persistence.models import IncidentAction
 from data_quality_agent.simulator.models import PipelineRun, PipelineStatus, QualityStatus
 
 
@@ -17,7 +20,13 @@ def recovery_verified(run: PipelineRun | None) -> bool:
     )
 
 
-def confirm_recovery(outcome: OrchestrationResult, run: PipelineRun) -> OrchestrationResult:
+def confirm_recovery(
+    outcome: OrchestrationResult,
+    run: PipelineRun,
+    *,
+    executed_actions: Sequence[IncidentAction] = (),
+    prior_outcome: OrchestrationResult | None = None,
+) -> OrchestrationResult:
     """Final service hook, after orchestration and before persisting the incident outcome."""
     if not recovery_verified(run):
         if outcome.status == "resolved":
@@ -26,8 +35,23 @@ def confirm_recovery(outcome: OrchestrationResult, run: PipelineRun) -> Orchestr
                 "but deterministic recovery verification failed."
             )
         return outcome
+    actions = [action for action in executed_actions if action.status == "executed"]
+    summary = "Recuperação confirmada por código: qualidade aprovada e entrega verificada."
+    if actions:
+        action_details = ", ".join(
+            f"{action.action} ({action.detail})" if action.detail else action.action
+            for action in actions
+        )
+        summary = (
+            f"Recuperação confirmada após executar {action_details}; qualidade aprovada e "
+            f"{len(run.output_records)} registos entregues."
+        )
     return outcome.model_copy(update={
         "status": "resolved",
-        "summary": "Recuperação confirmada por código: qualidade aprovada e entrega verificada.",
+        "summary": summary,
+        "probable_cause": (
+            prior_outcome.probable_cause if prior_outcome is not None else outcome.probable_cause
+        ),
+        "actions_taken": [f"action:{action.action_id}" for action in actions],
         "next_step": "Nenhuma correção adicional necessária.",
     })

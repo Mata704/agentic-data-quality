@@ -42,6 +42,30 @@ def investigating(service: PipelineService, scenario: str) -> str:
     return run.run_id
 
 
+def test_execution_run_ids_are_unique_across_independent_control_databases(tmp_path: Path) -> None:
+    first = PipelineService(tmp_path / "first.sqlite3")
+    second = PipelineService(tmp_path / "second.sqlite3")
+    first_run = first.run(SCENARIOS_DIR / "source_unavailable.json")
+    second_run = second.run(SCENARIOS_DIR / "source_unavailable.json")
+    first_action = first.actions.claim(
+        first_run.run_id, first_run.run_id, "retry_ingestion", "test",
+    )
+    second_action = second.actions.claim(
+        second_run.run_id, second_run.run_id, "retry_ingestion", "test",
+    )
+
+    first_execution = first.actions.execution_run_id(first_action)
+    second_execution = second.actions.execution_run_id(second_action)
+    assert first_execution != second_execution
+
+    with first.database.transaction() as connection:
+        connection.execute(
+            "UPDATE incident_actions SET execution_run_id = NULL WHERE action_id = ?",
+            (first_action,),
+        )
+    assert first.actions.ensure_execution_run_id(first_action) == first_execution
+
+
 def test_retry_runs_only_when_the_source_is_available_and_once_per_attempt(tmp_path: Path) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     run = service.run(SCENARIOS_DIR / "source_unavailable.json")

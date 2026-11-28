@@ -55,6 +55,8 @@ class OrchestrationResult(BaseModel):
 def check_outcome(
     outcome: OrchestrationResult,
     reports: list[SpecialistOutput],
+    *,
+    requires_correction: bool = False,
 ) -> str | None:
     """Output validator of the final answer; returns what to fix, or None."""
     if not set(outcome.evidence_refs) <= {
@@ -87,6 +89,11 @@ def check_outcome(
             return "waiting_for_action must cite the single action that is still running."
     elif outcome.pending_action_ref is not None or pending_refs:
         return "A scheduled action requires status=waiting_for_action and its pending_action_ref."
+    if requires_correction and outcome.status == "unresolved":
+        return (
+            "This attempt has failed data-quality findings. Use awaiting_correction after consulting "
+            "remediation; uncertainty about the upstream cause is not a reason to use unresolved."
+        )
     if outcome.status == "awaiting_correction" and not any(
         r.role == "remediation" for r in reports
     ):

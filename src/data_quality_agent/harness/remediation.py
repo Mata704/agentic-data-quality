@@ -36,8 +36,11 @@ recommendation for people: you cannot approve it, bypass rules or modify the sou
 Use needs_evidence only when investigation can answer a specific missing fact with its available
 tools; provide both missing_evidence and a focused follow_up_question. If the evidence already shows
 that a human must correct or resubmit the batch, choose awaiting_correction instead of asking for
-more evidence. Use unresolved when no safe action or concrete correction path is supported. For a
-stale source snapshot, do not retry; report unresolved until a fresh status is supplied. Do not
+more evidence. For a data-quality-blocked batch with freshness or volume findings, a complete,
+fresh batch and reconciliation are concrete human correction steps: choose awaiting_correction even
+when the source snapshot is stale. A stale snapshot blocks retry; it does not by itself make a
+quality incident unresolved. Use unresolved only when no safe action or concrete human correction
+path is supported, such as a source failure with no current evidence that retry is safe. Do not
 guess or repeat a denied action. Otherwise return action_executed with actions_taken. Never declare
 recovery: code verifies the result.
 """

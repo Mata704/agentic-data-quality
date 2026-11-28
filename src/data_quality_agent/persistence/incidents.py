@@ -123,6 +123,18 @@ class IncidentRepository:
             raise ValueError("A investigação não foi encontrada.")
         return row["selected_model"]
 
+    def session_outcome(self, session_id: str) -> OrchestrationResult | None:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT outcome_json FROM agent_sessions WHERE session_id = ?", (session_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("A investigação não foi encontrada.")
+        return (
+            OrchestrationResult.model_validate_json(row["outcome_json"])
+            if row["outcome_json"] else None
+        )
+
     def set_legacy_session_model(self, session_id: str, selected_model: str) -> None:
         with self.database.transaction() as connection:
             connection.execute(

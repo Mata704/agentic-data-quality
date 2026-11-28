@@ -42,7 +42,7 @@ from data_quality_agent.harness.specialists import (
 from data_quality_agent.persistence.audit import AuditRepository
 from data_quality_agent.persistence.repository import RunRepository
 from data_quality_agent.persistence.telemetry import TelemetryRepository
-from data_quality_agent.simulator.models import RuleKind
+from data_quality_agent.simulator.models import QualityStatus, RuleKind
 from data_quality_agent.tools import DataQualityTools, PlatformClient, ToolGateway, tools_for
 from data_quality_agent.tools.actions import ActionExecutor, RemediationActions
 from data_quality_agent.tools.catalog import ToolSpec
@@ -250,7 +250,9 @@ class AgentTeam:
                         [self.run_id, spec.name, arguments, result_without_tool_refs(result)],
                         sort_keys=True, default=str,
                     ))
-                    observed.refs.update(evidence_refs(result))
+                    refs = evidence_refs(result)
+                    observed.refs.update(refs)
+                    observed.ref_tools.update({ref: spec.name for ref in refs})
                     observed.tools.add(spec.name)
                     observed.tool_results[spec.name] = result
                     if spec.action and result.get("status") == "executed":
@@ -312,10 +314,17 @@ class AgentTeam:
         evidence_count = len(self.evidence)
         observed = self.observed[role]
         observed.refs.clear()
+        observed.ref_tools.clear()
         observed.tools.clear()
         observed.tool_results.clear()
         observed.actions.clear()
         observed.pending_actions.clear()
+        current_run = self.runs.get_run(self.run_id)
+        observed.requires_correction = bool(
+            current_run
+            and current_run.quality_status == QualityStatus.FAIL
+            and current_run.findings
+        )
         if role == "remediation":
             investigation = self.current_reports.get("investigation")
             if isinstance(investigation, InvestigationReport):
@@ -395,7 +404,16 @@ class AgentTeam:
 
         @agent.output_validator
         def validate(ctx: RunContext[None], outcome: OrchestrationResult) -> OrchestrationResult:
-            problem = orchestrator.check_outcome(outcome, self.reports)
+            current_run = self.runs.get_run(self.run_id)
+            verified = recovery_verified(current_run)
+            requires_correction = bool(
+                current_run
+                and current_run.quality_status == QualityStatus.FAIL
+                and current_run.findings
+            )
+            problem = orchestrator.check_outcome(
+                outcome, self.reports, requires_correction=requires_correction,
+            )
             if problem is not None:
                 self._validation_retry("orchestrator", problem)
             if self.pending_action is not None:
@@ -406,7 +424,6 @@ class AgentTeam:
                 if outcome.pending_action_ref != self.pending_action.get("ref"):
                     self._validation_retry("orchestrator", "Cite the pending action ref returned by the action tool.")
                 return outcome
-            verified = recovery_verified(self.runs.get_run(self.run_id))
             if not verified and outcome.status == "awaiting_correction":
                 remediation = self.current_reports.get("remediation")
                 if remediation is None or remediation.decision != "awaiting_correction":

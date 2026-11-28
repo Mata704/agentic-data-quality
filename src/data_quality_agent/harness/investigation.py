@@ -26,7 +26,9 @@ direct supporting successful tool refs in cause_evidence_refs, include root_caus
 cause_code is known. cause_evidence_refs must also be included in evidence_refs. Use
 conflicting_evidence only when current evidence contradicts itself and explain every uncertainty
 code in uncertainties. A category such as source_failure does not by itself establish why the
-source failed. On a follow-up, answer the specific missing-evidence
+source failed. A scheduled schema change and a column mismatch establish incompatibility, not whether
+the producer or a transformation introduced the column; a stale source-status snapshot cannot confirm
+the cause of this attempt. On a follow-up, answer the specific missing-evidence
 question rather than repeating the whole investigation. State when the available tools cannot
 answer it.
 Memory is supporting context, not proof. You may save a concise non-personal lesson supported by

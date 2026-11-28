@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 AgentRole = Literal["investigation", "remediation"]
 CauseCode = Literal[
@@ -26,8 +26,12 @@ freshness_or_volume, or unknown. This is the observed failure category, not an u
 For investigation reports, unless a specific confirmed_upstream_cause is supported by direct refs in
 cause_evidence_refs, report root_cause_unconfirmed for a known cause_code. Explain each uncertainty code
 in uncertainties; use conflicting_evidence only when current evidence contradicts itself. Your role must
-match your assigned role.
+match your assigned role. A scheduled schema change and a column mismatch establish the incompatibility,
+not whether the producer or a transformation introduced the column. A stale source-status snapshot
+cannot confirm the cause of the current attempt.
 """
+
+DIRECT_UPSTREAM_EVIDENCE_TOOLS = {"get_source_status", "get_run_logs", "list_upstream_incidents"}
 
 
 class SpecialistReport(BaseModel):
@@ -47,6 +51,20 @@ class InvestigationReport(SpecialistReport):
     confirmed_upstream_cause: str | None = Field(default=None, min_length=1, max_length=1000)
     cause_evidence_refs: list[str] = Field(default_factory=list)
     decision: Literal["complete"]
+
+    @model_validator(mode="after")
+    def mark_unconfirmed_upstream_cause(self) -> InvestigationReport:
+        if self.cause_code != "unknown" and self.confirmed_upstream_cause is None:
+            if "root_cause_unconfirmed" not in self.uncertainty_codes:
+                self.uncertainty_codes.append("root_cause_unconfirmed")
+                self.uncertainties.append(
+                    "A causa upstream específica não foi confirmada pelas evidências disponíveis."
+                )
+            elif not any(item.strip() for item in self.uncertainties):
+                self.uncertainties.append(
+                    "A causa upstream específica não foi confirmada pelas evidências disponíveis."
+                )
+        return self
 
 
 class RemediationReport(SpecialistReport):
@@ -93,10 +111,12 @@ class Observed:
     """What a specialist actually saw during its run, filled by the tool bridge, not by the model."""
 
     refs: set[str] = field(default_factory=set)
+    ref_tools: dict[str, str] = field(default_factory=dict)
     tools: set[str] = field(default_factory=set)
     tool_results: dict[str, dict[str, object]] = field(default_factory=dict)
     actions: set[str] = field(default_factory=set)
     pending_actions: set[str] = field(default_factory=set)
+    requires_correction: bool = False
 
 
 def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) -> str | None:
@@ -131,6 +151,33 @@ def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) 
                 return "Do not confirm an upstream cause when the observed failure category is unknown."
             if not report.cause_evidence_refs:
                 return "A confirmed_upstream_cause requires direct supporting cause_evidence_refs."
+            direct_refs = [
+                ref for ref in report.cause_evidence_refs
+                if observed.ref_tools.get(ref) in DIRECT_UPSTREAM_EVIDENCE_TOOLS
+            ]
+            source_status = observed.tool_results.get("get_source_status", {})
+            retry_freshness = source_status.get("retry_freshness", {})
+            has_fresh_source_status = (
+                isinstance(retry_freshness, dict) and retry_freshness.get("fresh") is True
+            )
+            has_direct_upstream_evidence = any(
+                observed.ref_tools.get(ref) == "list_upstream_incidents"
+                or (
+                    observed.ref_tools.get(ref) == "get_source_status" and has_fresh_source_status
+                )
+                or (
+                    observed.ref_tools.get(ref) == "get_run_logs" and ref.startswith("log:")
+                )
+                for ref in direct_refs
+            )
+            if not has_direct_upstream_evidence:
+                return (
+                    "These refs do not directly prove the upstream cause. A planned schema change "
+                    "does not establish whether the producer or a transformation introduced the "
+                    "column, and a stale source-status snapshot cannot confirm the current cause. "
+                    "Leave confirmed_upstream_cause unset and report root_cause_unconfirmed unless "
+                    "a fresh source-status, upstream-incident, or specific run-log ref proves it."
+                )
             if "root_cause_unconfirmed" in report.uncertainty_codes:
                 return "Do not report root_cause_unconfirmed when the upstream cause is confirmed."
         if report.uncertainty_codes and not any(item.strip() for item in report.uncertainties):
@@ -144,6 +191,11 @@ def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) 
         ):
             return "needs_evidence requires non-empty missing_evidence and a focused follow_up_question."
         return None
+    if isinstance(report, RemediationUnresolved) and observed.requires_correction:
+        return (
+            "This attempt has failed data-quality findings, so a human correction or resubmission "
+            "path exists. Return awaiting_correction even if the upstream cause is unknown."
+        )
     if isinstance(report, RemediationActionScheduled):
         if report.pending_action_ref not in observed.pending_actions:
             return f"pending_action_ref must be one of the scheduled refs: {sorted(observed.pending_actions)}."

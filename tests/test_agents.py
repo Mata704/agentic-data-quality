@@ -17,7 +17,7 @@ from pydantic_ai.usage import RequestUsage
 from data_quality_agent.evaluation import evaluate_cases
 from data_quality_agent.harness.specialists import (
     InvestigationReport, Observed, RemediationActionScheduled,
-    RemediationAwaitingCorrection, RemediationNeedsEvidence, check_report,
+    RemediationAwaitingCorrection, RemediationNeedsEvidence, RemediationUnresolved, check_report,
 )
 from data_quality_agent.harness.orchestrator import (
     OrchestrationResult, check_outcome,
@@ -193,11 +193,15 @@ def scripted_model(
             source_status.get("evidence_ref"),
         ]
         report["evidence_refs"].extend(ref for ref in source_refs if ref)
+        incident = returned.get("get_incident", {}).get("incident", {})
         decision = (
             "complete" if role == "investigation" else "needs_evidence" if requesting else
             "action_scheduled" if any(v.get("status") == "scheduled" for v in returned.values()) else
             "action_executed" if any(v.get("status") == "executed" for v in returned.values())
-            else "unresolved" if role == "remediation" and source_is_stale
+            else "unresolved" if (
+                role == "remediation" and source_is_stale
+                and incident.get("kind") == "pipeline_failure"
+            )
             else "awaiting_correction"
         )
         report["decision"] = decision
@@ -319,7 +323,10 @@ def test_specialist_output_schemas_constrain_role_decisions() -> None:
 
 
 def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> None:
-    observed = Observed(refs={"run:1", "platform:1"})
+    observed = Observed(
+        refs={"run:1", "platform:1"},
+        ref_tools={"platform:1": "list_schema_changes"},
+    )
     base = {
         "role": "investigation",
         "summary": "The quality rule failed.",
@@ -330,10 +337,9 @@ def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> Non
     }
 
     report_without_uncertainty = InvestigationReport.model_validate(base)
-    assert check_report("investigation", report_without_uncertainty, observed) == (
-        "Add root_cause_unconfirmed unless you name a confirmed_upstream_cause "
-        "and cite direct supporting refs in cause_evidence_refs."
-    )
+    assert report_without_uncertainty.uncertainty_codes == ["root_cause_unconfirmed"]
+    assert report_without_uncertainty.uncertainties
+    assert check_report("investigation", report_without_uncertainty, observed) is None
 
     uncertain_report = InvestigationReport.model_validate({
         **base,
@@ -348,7 +354,33 @@ def test_investigation_requires_uncertainty_or_direct_upstream_evidence() -> Non
         "confirmed_upstream_cause": "The producer reports an active source outage.",
         "cause_evidence_refs": ["platform:1"],
     })
-    assert check_report("investigation", confirmed_report, observed) is None
+    assert check_report("investigation", confirmed_report, observed) == (
+        "These refs do not directly prove the upstream cause. A planned schema change "
+        "does not establish whether the producer or a transformation introduced the "
+        "column, and a stale source-status snapshot cannot confirm the current cause. "
+        "Leave confirmed_upstream_cause unset and report root_cause_unconfirmed unless "
+        "a fresh source-status, upstream-incident, or specific run-log ref proves it."
+    )
+
+    direct_observed = Observed(
+        refs={"run:1", "platform:1"},
+        ref_tools={"platform:1": "list_upstream_incidents"},
+    )
+    assert check_report("investigation", confirmed_report, direct_observed) is None
+
+    stale_source_observed = Observed(
+        refs={"run:1", "platform:1"},
+        ref_tools={"platform:1": "get_source_status"},
+        tool_results={"get_source_status": {"retry_freshness": {"fresh": False}}},
+    )
+    assert check_report("investigation", confirmed_report, stale_source_observed) is not None
+
+    fresh_source_observed = Observed(
+        refs={"run:1", "platform:1"},
+        ref_tools={"platform:1": "get_source_status"},
+        tool_results={"get_source_status": {"retry_freshness": {"fresh": True}}},
+    )
+    assert check_report("investigation", confirmed_report, fresh_source_observed) is None
 
     unsupported_confirmation = InvestigationReport.model_validate({
         **base,
@@ -392,6 +424,32 @@ def test_orchestrator_does_not_count_a_scheduled_action_as_executed() -> None:
     assert check_outcome(outcome, [scheduled]) == (
         "Scheduled actions are not executed: ['action:1']. "
         "Exclude them from actions_taken; cite the pending ref only as pending_action_ref."
+    )
+
+def test_quality_findings_cannot_be_marked_unresolved_after_remediation() -> None:
+    remediation = RemediationUnresolved(
+        role="remediation",
+        summary="The source snapshot is stale.",
+        evidence_refs=["finding:1"],
+        recommendation="Request a fresh, complete batch and reconcile the missing rows.",
+        decision="unresolved",
+    )
+    observed = Observed(refs={"finding:1"}, requires_correction=True)
+    assert check_report("remediation", remediation, observed) == (
+        "This attempt has failed data-quality findings, so a human correction or resubmission "
+        "path exists. Return awaiting_correction even if the upstream cause is unknown."
+    )
+
+    outcome = OrchestrationResult(
+        status="unresolved",
+        summary="The batch is late and incomplete.",
+        probable_cause="The upstream cause is unknown.",
+        evidence_refs=["finding:1"],
+        next_step="Request a fresh, complete batch.",
+    )
+    assert check_outcome(outcome, [remediation], requires_correction=True) == (
+        "This attempt has failed data-quality findings. Use awaiting_correction after consulting "
+        "remediation; uncertainty about the upstream cause is not a reason to use unresolved."
     )
 
 
@@ -940,12 +998,16 @@ def test_manual_action_recovery_resumes_same_session(tmp_path: Path, monkeypatch
     monkeypatch.setattr(service, "_dispatch_deferred_actions", lambda: None)
     outcome = service.analyze(source.run_id, scripted_model(action=action))
     assert outcome.status == "waiting_for_action"
+    original_cause = outcome.probable_cause
     [original_session] = service.incidents.list_sessions(source.run_id)
     assert original_session.status == "waiting"
     [recovered] = service.recover_interrupted_actions(source.run_id)
     assert service.incidents.get_for_run(source.run_id).status == "analysis_failed"
     final = service.analyze(recovered["run_id"], scripted_model(action=action))
     assert final.status == "resolved"
+    assert final.actions_taken == ["action:1"]
+    assert final.probable_cause == original_cause
+    assert action in final.summary
     [session] = service.incidents.list_sessions(source.run_id)
     assert session.session_id == original_session.session_id
     assert session.status == "completed"

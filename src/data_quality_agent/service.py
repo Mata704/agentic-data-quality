@@ -648,6 +648,7 @@ class PipelineService:
         if _resume_session_id is not None and _resume_session_id != waiting_session:
             raise ValueError("A ação concluída não corresponde à sessão em espera.")
         session_id = _resume_session_id or waiting_session
+        prior_outcome = self.incidents.session_outcome(session_id) if session_id is not None else None
         if session_id is None:
             sessions = [
                 session for attempt in self.incidents.list_attempts(incident.incident_id)
@@ -670,6 +671,7 @@ class PipelineService:
         session_actions = [
             action for action in self.actions.list_actions(incident.incident_id) if action.session_id == session_id
         ]
+        executed_actions = [action for action in session_actions if action.status == "executed"]
         actions_used = len(session_actions)
         if session_actions:
             resume_context += "\nAções guardadas nesta sessão:\n" + "\n".join(
@@ -719,7 +721,12 @@ class PipelineService:
                         "next_step": "Revisão humana necessária antes de iniciar outro ciclo.",
                     })
                 try:
-                    confirmed = confirm_recovery(outcome, self._stored_run(latest_run_id))
+                    confirmed = confirm_recovery(
+                        outcome,
+                        self._stored_run(latest_run_id),
+                        executed_actions=executed_actions,
+                        prior_outcome=prior_outcome,
+                    )
                 except ValueError as error:
                     step("verification", "error", str(error))
                     raise

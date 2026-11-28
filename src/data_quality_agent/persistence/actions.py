@@ -19,6 +19,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _execution_run_id(source_run_id: str, action_id: int) -> str:
+    return str(uuid5(
+        NAMESPACE_URL, f"agentic-data-quality/action/{source_run_id}/{action_id}",
+    ))
+
+
 class ActionRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -49,7 +55,7 @@ class ActionRepository:
                     ),
                 )
                 action_id = int(cursor.lastrowid)
-                run_id = str(uuid5(NAMESPACE_URL, f"agentic-data-quality/action/{action_id}"))
+                run_id = _execution_run_id(source_run_id, action_id)
                 connection.execute(
                     "UPDATE incident_actions SET execution_run_id = ? WHERE action_id = ?",
                     (run_id, action_id),
@@ -68,15 +74,16 @@ class ActionRepository:
         return row["execution_run_id"]
 
     def ensure_execution_run_id(self, action_id: int, preferred: str | None = None) -> str:
-        candidate = preferred or str(uuid5(NAMESPACE_URL, f"agentic-data-quality/action/{action_id}"))
         with self.database.transaction() as connection:
             row = connection.execute(
-                "SELECT execution_run_id FROM incident_actions WHERE action_id = ?", (action_id,),
+                "SELECT execution_run_id, source_run_id FROM incident_actions WHERE action_id = ?",
+                (action_id,),
             ).fetchone()
             if row is None:
                 raise ValueError(f"Unknown action '{action_id}'.")
             if row["execution_run_id"] is not None:
                 return row["execution_run_id"]
+            candidate = preferred or _execution_run_id(row["source_run_id"], action_id)
             connection.execute(
                 "UPDATE incident_actions SET execution_run_id = ? WHERE action_id = ?",
                 (candidate, action_id),
