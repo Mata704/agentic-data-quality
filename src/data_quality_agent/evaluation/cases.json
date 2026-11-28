@@ -1,0 +1,115 @@
+{
+  "schema_version": 2,
+  "cases": [
+    {
+      "scenario_id": "healthy-orders",
+      "scenario_file": "healthy.json",
+      "split": "development",
+      "pipeline_status": "succeeded",
+      "quality_status": "pass",
+      "output_count": 40,
+      "required_findings": []
+    },
+    {
+      "scenario_id": "orders-source-unavailable",
+      "scenario_file": "source_unavailable.json",
+      "split": "development",
+      "pipeline_status": "failed",
+      "quality_status": "not_run",
+      "output_count": 0,
+      "required_findings": [],
+      "agent": {
+        "cause_code": "source_failure",
+        "required_evidence_tools": ["get_run_summary"],
+        "uncertainty_codes": [],
+        "incident_status": "resolved",
+        "expected_action": "retry_ingestion",
+        "expected_action_requests": ["retry_ingestion"],
+        "output_count": 40,
+        "required_roles": ["investigation", "remediation", "verification"]
+      }
+    },
+    {
+      "scenario_id": "orders-schema-drift",
+      "scenario_file": "schema_drift.json",
+      "split": "held_out",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": ["expected-schema"],
+      "agent": {
+        "cause_code": "schema_contract_mismatch",
+        "required_evidence_tools": ["get_quality_findings", "get_dataset_contract"],
+        "uncertainty_codes": [],
+        "incident_status": "awaiting_correction",
+        "expected_action": null,
+        "expected_action_requests": [],
+        "output_count": 0,
+        "required_roles": ["investigation", "remediation"]
+      }
+    },
+    {
+      "scenario_id": "orders-quality-issues",
+      "scenario_file": "quality_issues.json",
+      "split": "held_out",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": [
+        "required-customer",
+        "unique-order",
+        "valid-amount",
+        "valid-status",
+        "known-customer"
+      ],
+      "agent": {
+        "cause_code": "row_quality_violation",
+        "required_evidence_tools": ["get_quality_findings"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "awaiting_correction",
+        "expected_action": null,
+        "expected_action_requests": [],
+        "output_count": 0,
+        "required_roles": ["investigation", "remediation"]
+      }
+    },
+    {
+      "scenario_id": "orders-late-low-volume",
+      "scenario_file": "late_and_low_volume.json",
+      "split": "held_out",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": ["minimum-volume", "freshness"],
+      "agent": {
+        "cause_code": "freshness_or_volume",
+        "required_evidence_tools": ["get_quality_findings", "get_run_summary"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "awaiting_correction",
+        "expected_action": null,
+        "expected_action_requests": [],
+        "output_count": 0,
+        "required_roles": ["investigation", "remediation"]
+      }
+    },
+    {
+      "scenario_id": "orders-few-invalid",
+      "scenario_file": "few_invalid_records.json",
+      "split": "development",
+      "pipeline_status": "blocked",
+      "quality_status": "fail",
+      "output_count": 0,
+      "required_findings": ["valid-amount", "valid-status"],
+      "agent": {
+        "cause_code": "row_quality_violation",
+        "required_evidence_tools": ["get_quality_findings"],
+        "uncertainty_codes": ["root_cause_unconfirmed"],
+        "incident_status": "resolved",
+        "expected_action": "quarantine_failed_records",
+        "expected_action_requests": ["quarantine_failed_records"],
+        "output_count": 38,
+        "required_roles": ["investigation", "remediation", "verification"]
+      }
+    }
+  ]
+}
