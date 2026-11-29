@@ -1,197 +1,199 @@
-# Proposta de projeto e arquitetura
+# Project and architecture proposal
 
-## Sistema local de Data Quality baseado em agentes
+## Local Agent-Based Data Quality System
 
-**Estado:** arquitetura-alvo; o estado implementado é resumido separadamente abaixo
-**Contexto:** projeto académico do `course-02-agentic-ai`
-**Execução prevista:** local, com dados sintéticos e serviços simulados
+**Status:** target architecture; current implementation is summarized separately below
+**Context:** academic project for `course-02-agentic-ai`
+**Intended deployment:** local, with synthetic data and simulated services
 
-Este documento descreve o desenho pretendido, não deve ser lido como uma
-declaração de que todos os seus critérios já estão implementados. Para o uso
-atual, consulte o [README](README.md) e o [registo de progresso](progresso.md).
-As secções marcadas como alvo são aspirações; os limites existentes são
-explicitados na tabela de estado e nas notas de implementação.
+This document describes the intended design; it should not be read as a
+statement that every criterion has already been implemented. For current usage,
+see the [README](README.md) and [progress log](progresso.md). Sections marked
+as targets are aspirations; existing limitations are described in the status
+table and implementation notes.
 
-## 1. Resumo
+## 1. Summary
 
-Propõe-se um sistema local que deteta e investiga problemas de qualidade de
-dados em pipelines simulados. Um workflow persistente coordena agentes
-especializados, consulta ferramentas e runbooks, solicita aprovação para ações
-sensíveis e verifica os efeitos antes de encerrar um incidente.
+This proposal describes a local system that detects and investigates data
+quality problems in simulated pipelines. A persistent workflow coordinates
+specialist agents, queries tools and runbooks, requests approval for sensitive
+actions, and verifies effects before closing an incident.
 
-O modelo não é a autoridade sobre permissões nem sobre o estado do sistema:
-essas decisões são aplicadas por serviços determinísticos. Os agentes
-interpretam evidência e recomendam ou solicitam ações; ferramentas controladas
-leem o estado real do simulador e executam as operações permitidas.
+The model is not authoritative for permissions or system state: deterministic
+services enforce those decisions. Agents interpret evidence and recommend or
+request actions; controlled tools read the simulator's actual state and
+perform permitted operations.
 
-O projeto ficará inicialmente em `projects/agentic-data-quality/`, mas terá a
-sua própria configuração, código, testes e documentação. Não deverá depender
-do pacote principal deste repositório, para que possa ser movido mais tarde
-para um repositório independente.
+The project will initially reside in `projects/agentic-data-quality/`, but
+will have its own configuration, code, tests, and documentation. It should not
+depend on this repository's main package, so it can later be moved to an
+independent repository.
 
-## 2. Problema e oportunidade
+## 2. Problem and opportunity
 
-Problemas de qualidade de dados — como valores nulos, duplicados, violações de
-regras, alterações de schema, atrasos e anomalias de volume — são muitas vezes
-detetados depois de afetarem relatórios ou processos a jusante. A investigação
-pode exigir cruzar métricas, resultados de validação, logs, alterações recentes
-e procedimentos operacionais.
+Data quality problems—such as nulls, duplicates, rule violations, schema
+changes, delays, and volume anomalies—are often detected after affecting
+reports or downstream processes. Investigation may require correlating
+metrics, validation results, logs, recent changes, and operational procedures.
 
-As abordagens baseadas apenas em regras detetam condições conhecidas, mas não
-coordenam por si só a investigação de causas ambíguas, a seleção de evidência
-ou a comunicação entre equipas. Um agente pode ajudar a resumir e relacionar
-essa evidência e a escolher o próximo passo. Porém, uma conversa entre agentes
-não é suficiente: ações e conclusões têm de ser limitadas por contratos,
-permissões, persistência e verificações em código.
+Rule-only approaches detect known conditions, but do not by themselves
+coordinate investigation of ambiguous causes, evidence selection, or
+communication between teams. An agent can help summarize and relate evidence
+and choose the next step. However, an agent conversation is not sufficient:
+actions and conclusions must be constrained by contracts, permissions,
+persistence, and code-based checks.
 
-O projeto demonstra essa combinação num ambiente reproduzível, sem acesso a
-dados ou infraestrutura de produção.
+The project demonstrates this combination in a reproducible environment
+without access to production data or infrastructure.
 
-## 3. Utilizadores e necessidades
+## 3. Users and needs
 
-| Utilizador | Necessidades principais |
+| User | Key needs |
 |---|---|
-| Data Engineer | Identificar pipelines afetados, causa provável e dependências; recuperar a execução com segurança. |
-| Data Quality Engineer | Consultar regras, amostras e métricas; distinguir falha real de falso positivo; acompanhar tendências. |
-| Operações de dados / on-call | Priorizar incidentes, consultar runbooks, aprovar ações e confirmar a recuperação. |
-| Docente ou avaliador | Reproduzir cenários, inspecionar decisões e ferramentas usadas e comparar resultados com critérios explícitos. |
+| Data Engineer | Identify affected pipelines, likely causes, and dependencies; safely recover the run. |
+| Data Quality Engineer | Review rules, samples, and metrics; distinguish real failures from false positives; track trends. |
+| Data operations / on-call | Prioritize incidents, consult runbooks, approve actions, and confirm recovery. |
+| Instructor or evaluator | Reproduce scenarios, inspect decisions and tools used, and compare results against explicit criteria. |
 
-## 4. Objetivos e limites
+## 4. Goals and boundaries
 
-### Objetivos da primeira versão
+### First-version goals
 
-- Criar e executar pipelines simulados com dados sintéticos e cenários
-  determinísticos.
-- Detetar nulos, duplicados, violações de regras, valores fora dos limites,
-  problemas referenciais, alterações de schema, falhas, atrasos e anomalias
-  de volume.
-- Persistir pipelines, execuções, incidentes, evidência, ações, aprovações,
-  eventos de auditoria e memória localmente em SQLite.
-- Coordenar um orquestrador e agentes especialistas com responsabilidades
-  distintas e contratos Pydantic.
-- Expor ferramentas locais selecionadas, incluindo através de MCP, sem dar aos
-  agentes acesso arbitrário à base de dados ou ao sistema operativo.
-- Pedir aprovação para ações configuradas como sensíveis e confirmar o efeito
-  observado antes de declarar um incidente resolvido.
-- Retomar workflows interrompidos sem repetir ações já concluídas.
-- Disponibilizar uma interface Streamlit de observabilidade, sem lógica de
-  negócio nela.
-- Executar testes e avaliações sem exigir chamadas a um modelo.
+- Create and run simulated pipelines with synthetic data and deterministic
+  scenarios.
+- Detect nulls, duplicates, rule violations, out-of-range values,
+  referential-integrity problems, schema changes, failures, delays, and volume
+  anomalies.
+- Persist pipelines, runs, incidents, evidence, actions, approvals, audit
+  events, and local memory in SQLite.
+- Coordinate an orchestrator and specialist agents with distinct
+  responsibilities and Pydantic contracts.
+- Expose selected local tools, including through MCP, without giving agents
+  arbitrary access to the database or operating system.
+- Request approval for actions configured as sensitive and confirm the
+  observed effect before declaring an incident resolved.
+- Resume interrupted workflows without repeating actions that have already
+  completed.
+- Provide a Streamlit observability UI with no business logic in the
+  presentation layer.
+- Run tests and evaluations without requiring model calls.
 
-### Limites da primeira versão
+### First-version boundaries
 
-- Não liga a pipelines, clouds, bases de dados ou sistemas de tickets reais.
-- Não altera dados de negócio reais nem executa comandos arbitrários.
-- Não é um serviço multiutilizador ou remoto; UI, SQLite e servidores MCP são
-  locais.
-- Não inclui aprendizagem automática para deteção estatística avançada; começa
-  com regras e métricas sintéticas avaliáveis.
-- Não inclui memória vetorial: a memória inicial é estruturada e filtrada em
-  SQLite.
-- Um fornecedor de modelos pode ser configurado para as execuções dos agentes.
-  Essa chamada pode sair da máquina se for usado um serviço remoto; chaves ficam
-  em `.env`, e o modo de avaliação deve suportar modelos falsos locais. Um modo
-  totalmente offline poderá ser acrescentado se vier a ser requisito.
+- Does not connect to real pipelines, clouds, databases, or ticketing systems.
+- Does not change real business data or execute arbitrary commands.
+- Is not a multi-user or remote service; the UI, SQLite, and MCP servers are
+  local.
+- Does not include machine learning for advanced statistical detection; it
+  starts with rules and evaluable synthetic metrics.
+- Does not include vector memory; initial memory is structured and filtered
+  in SQLite.
+- A model provider can be configured for agent runs. If a remote service is
+  used, that request may leave the machine; keys belong in `.env`, and
+  evaluation mode should support local fake models. A fully offline mode may be
+  added if it becomes a requirement.
 
-## 5. Papel do Meridian
+## 5. Role of Meridian
 
-O Meridian existente é um simulador de uma bolsa fictícia: modela componentes,
-incidentes, métricas, logs, ferramentas, ações, aprovações e avaliação. Não é,
-por si só, um simulador de pipelines de dados nem de regras de Data Quality.
+The existing Meridian is a simulator for a fictional exchange: it models
+components, incidents, metrics, logs, tools, actions, approvals, and
+evaluation. It is not, by itself, a data pipeline or Data Quality rules
+simulator.
 
-Assim, a proposta usa o Meridian como **referência prática e pedagógica** para:
+This proposal therefore uses Meridian as a **practical and educational
+reference** for:
 
-- cenários com seed, falhas reproduzíveis e evidência observável;
-- ferramentas rastreáveis e ações com idempotência;
-- execução e validação por critérios explícitos;
-- integração MCP com catálogo e controlo de permissões;
-- memória com origem, validade, correções e isolamento;
-- avaliação do resultado e da trajetória do agente.
+- seeded scenarios, reproducible failures, and observable evidence;
+- traceable tools and idempotent actions;
+- execution and validation against explicit criteria;
+- MCP integration with a catalog and permission controls;
+- memory with provenance, expiration, corrections, and isolation;
+- evaluation of outcomes and agent trajectories.
 
-O projeto implementará um simulador próprio de pipelines e datasets sintéticos,
-com abstrações inspiradas nesses padrões. O domínio central não importará
-`meridian` nem dependerá dos seus modelos de bolsa. Uma interface de simulador
-permitirá trocar a implementação local mais tarde sem alterar os agentes ou os
-serviços de workflow.
+The project will implement its own pipeline simulator and synthetic datasets,
+with abstractions inspired by these patterns. The core domain will not import
+`meridian` or depend on its exchange models. A simulator interface will allow
+the local implementation to be replaced later without changing agents or
+workflow services.
 
-### Fluxo de ingestão e intervenção
+### Ingestion and intervention flow
 
-O simulador deve representar uma pipeline, não apenas produzir métricas:
-**entrada JSON → transformação → bloco de Data Quality determinístico →
-carregamento SQLite**. No exemplo inicial, a transformação normaliza o texto
-de `status` e o carregamento é confirmado por leitura no destino.
+The simulator should represent a pipeline, not merely produce metrics:
+**JSON input → transformation → deterministic Data Quality checks →
+SQLite load**. In the initial example, the transformation normalizes the
+`status` text and the load is confirmed by reading from the destination.
 
-Se a qualidade falhar, o carregamento é bloqueado e o ponto de intervenção dos
-agentes fica pendente. Na integração futura, os agentes poderão investigar o
-incidente e solicitar ações permitidas de recuperação da ingestão ou
-reprocessamento. Depois de uma ação, as etapas afetadas e o mesmo bloco
-determinístico terão de ser executados novamente antes de carregar os dados.
-Um parecer do modelo não substitui esse controlo.
+If quality checks fail, loading is blocked and the agent intervention point
+remains pending. In a future integration, agents may investigate the incident
+and request permitted ingestion recovery or reprocessing actions. After an
+action, affected stages and the same deterministic checks must run again
+before loading the data. A model's opinion does not replace this control.
 
-Estão implementados a ingestão, transformação, gate, destino, persistência,
-tools locais, MCP, orquestração PydanticAI, ações limitadas, aprovações locais,
-memória, UI e avaliação estruturada de agentes. A resolução continua condicionada a
-verificação em código. A identidade nas aprovações não é autenticada; a
-avaliação semântica é estruturada por categorias, não avalia a qualidade do
-texto livre; e a retoma usa contexto reconstruído, sem restaurar o estado
-volátil anterior. A sessão lógica é preservada ao aguardar uma ação.
+Ingestion, transformation, the gate, destination, persistence, local tools,
+MCP, PydanticAI orchestration, bounded actions, local approvals, memory, UI,
+and structured agent evaluation are implemented. Resolution remains
+conditional on code-based verification. Approval identities are not
+authenticated; semantic evaluation checks structured categories, not the
+quality of free-form text; and resume uses reconstructed context rather than
+restoring previous volatile state. The logical session is preserved while
+waiting for an action.
 
-## 6. Arquitetura-alvo
+## 6. Target architecture
 
 ```mermaid
 flowchart TB
-    U[Utilizador local] --> UI[Streamlit: apresentação e observabilidade]
+    U[Local user] --> UI[Streamlit: presentation and observability]
     UI --> APP[Application Services]
-    APP --> WF[Workflow Executor e recuperação]
-    APP --> SIM[Simulador de pipelines]
-    WF --> ORQ[Agente orquestrador]
-    ORQ --> QI[Investigation: qualidade, causas e memória]
-    ORQ --> REM[Sub-agent de remediação: ação limitada]
-    WF --> VER[Verificação determinística da recuperação]
-    QI --> G[Hooks antes/depois da tool e Tool Gateway]
+    APP --> WF[Workflow Executor and recovery]
+    APP --> SIM[Pipeline simulator]
+    WF --> ORQ[Orchestrator agent]
+    ORQ --> QI[Investigation: quality, causes, and memory]
+    ORQ --> REM[Remediation sub-agent: bounded action]
+    WF --> VER[Deterministic recovery verification]
+    QI --> G[Before/after-tool hooks and Tool Gateway]
     REM --> G
-    G --> TOOLS[Tools locais de pipeline, qualidade, runbook, incidente e ação]
-    G --> MCP[MCP: plataforma da origem, tools fixadas por hash]
-    MCP --> EXT[(SQLite da plataforma, só leitura)]
+    G --> TOOLS[Local pipeline, quality, runbook, incident, and action tools]
+    G --> MCP[MCP: source platform, tools pinned by hash]
+    MCP --> EXT[(Platform SQLite, read-only)]
     TOOLS --> SIM
-    TOOLS --> DB[(SQLite e repositórios)]
+    TOOLS --> DB[(SQLite and repositories)]
     WF --> DB
     APP --> DB
-    RUN[Harness de avaliação] --> WF
+    RUN[Evaluation harness] --> WF
     RUN --> DB
 ```
 
-### Camadas e responsabilidades
+### Layers and responsibilities
 
-| Camada | Responsabilidade |
+| Layer | Responsibility |
 |---|---|
-| Apresentação | Streamlit permite iniciar execuções, escolher cenários e acompanhar logs e métricas. Não contém regras de negócio. |
-| Application Services | Casos de uso para executar pipelines, abrir/investigar incidentes, aprovar ações e retomar workflows. |
-| Workflow Executor | Guarda checkpoints, transições, tentativas e eventos; valida entradas e saídas dos agentes; implementa recuperação. |
-| Agentes | Interpretam pedidos e evidência e devolvem contratos estruturados. Não acedem diretamente a SQLite, ficheiros ou simulador. |
-| Tool Gateway e hooks | Hooks antes de cada tool (catálogo allowlist, identidade, escopos, autorização e aprovação), depois de cada tool (auditoria e guardrails) e no fim da execução (exigência de evidência). Aplicam-se igualmente a tools Python e MCP. |
-| Tools e serviços de domínio | Implementam consultas, regras de Data Quality, runbooks e ações; devolvem resultados tipados e rastreáveis. |
-| Simulador | Produz dados sintéticos, execuções, falhas, métricas e efeitos observáveis de ações. |
-| Persistência | SQLite, acessível através de repositórios; transações para estado de workflow, auditoria, aprovação e ação. |
-| MCP | Servidor da plataforma da origem: sistema externo só de leitura, com a sua própria base de dados. As tools MCP são fixadas por hash e passam pelo mesmo gateway e pelas mesmas políticas das tools locais. |
-| Harness de avaliação | Executa casos determinísticos, recolhe trajetórias e compara efeitos e resultados com expectativas. |
+| Presentation | Streamlit starts runs, selects scenarios, and displays logs and metrics. It contains no business rules. |
+| Application Services | Use cases for running pipelines, opening/investigating incidents, approving actions, and resuming workflows. |
+| Workflow Executor | Stores checkpoints, transitions, attempts, and events; validates agent inputs and outputs; implements recovery. |
+| Agents | Interpret requests and evidence and return structured contracts. They do not access SQLite, files, or the simulator directly. |
+| Tool Gateway and hooks | Hooks before each tool (allowlist catalog, identity, scopes, authorization, and approval), after each tool (audit and guardrails), and at the end of a run (evidence requirement). They apply equally to Python and MCP tools. |
+| Tools and domain services | Implement queries, Data Quality rules, runbooks, and actions; return typed, traceable results. |
+| Simulator | Produces synthetic data, runs, failures, metrics, and observable action effects. |
+| Persistence | SQLite accessed through repositories; transactions for workflow state, audit, approvals, and actions. |
+| MCP | Source-platform server: read-only external system with its own database. MCP tools are pinned by hash and pass through the same gateway and policies as local tools. |
+| Evaluation harness | Runs deterministic cases, collects trajectories, and compares effects and results with expectations. |
 
-### Estado implementado em 2026-11-28
+### Implementation status as of 2026-11-28
 
-| Área | Estado atual e limite conhecido |
+| Area | Current status and known limitation |
 |---|---|
-| Pipeline e persistência | Simulador determinístico, execuções/incidentes em SQLite e destino separado; correções mantêm as regras originais. |
-| Agentes e tools | Orquestrador e Investigation/Remediation com contratos Pydantic, gateway comum, catálogo allowlist, pinning MCP e auditoria. |
-| Ações e aprovações | Retry e quarentena correm em segundo plano; a mesma sessão lógica fica em espera e retoma com o resultado. O limite é de três ações por sessão e a quarentena acumulada respeita a fração do lote inicial. A fila é local ao processo; se este parar, a retoma é manual. Os nomes de solicitante/decisor não são autenticados. |
-| Retoma | Ações interrompidas reutilizam a chave de execução; investigações antigas são encerradas e reiniciadas com até 4.000 caracteres de contexto reconstruído, não com o estado completo da equipa. |
-| Avaliação | Casos com checks tipados de causa/evidência/incerteza e trajetória, divididos em `development` e `held_out`, com comparação de até três modelos; qualidade do texto livre e comparação mais ampla ficam pendentes. |
-| UI e observabilidade | Streamlit, eventos/logs persistidos, histórico, telemetria e interface local para aprovações. |
+| Pipeline and persistence | Deterministic simulator, runs/incidents in SQLite, and a separate destination; corrections retain the original rules. |
+| Agents and tools | Orchestrator and Investigation/Remediation with Pydantic contracts, shared gateway, allowlist catalog, MCP pinning, and audit. |
+| Actions and approvals | Retry and quarantine run in the background; the same logical session waits and resumes with the result. The limit is three actions per session, and accumulated quarantine stays within the initial batch fraction. The queue is local to the process; if it stops, resume is manual. Requester/decision-maker names are not authenticated. |
+| Resume | Interrupted actions reuse the execution key; older investigations are closed and restarted with up to 4,000 characters of reconstructed context, not the team's full state. |
+| Evaluation | Cases with typed checks for cause/evidence/uncertainty and trajectory, split into `development` and `held_out`, with up to three models compared; free-form text quality and broader comparison remain pending. |
+| UI and observability | Streamlit, persisted events/logs, history, telemetry, and local approval interface. |
 
-### Organização de código pretendida
+### Intended code organization
 
-Esta é uma estrutura-alvo. Já existem `simulator/`, `persistence/`, `tools/`,
-`mcp/`, `runbooks/` (dentro do pacote, para ser distribuído com ele), `ui/`,
-`service.py` e `context.py`:
+This is the target structure. `simulator/`, `persistence/`, `tools/`, `mcp/`,
+`runbooks/` (inside the package so it ships with it), `ui/`, `service.py`, and
+`context.py` already exist:
 
 ```text
 agentic-data-quality/
@@ -201,16 +203,16 @@ agentic-data-quality/
 ├── uv.lock
 ├── .env_example
 ├── src/data_quality_agent/
-│   ├── domain/             # entidades, contratos e políticas
-│   ├── services/           # casos de uso e regras de negócio
-│   ├── harness/            # harness dos agentes: um ficheiro por agente, hooks, políticas e equipa PydanticAI
-│   ├── evaluation/         # casos versionados e avaliador de resultados/trajetórias
-│   ├── tools/              # interfaces e ferramentas permitidas
-│   ├── mcp/                # servidor MCP e dados da plataforma da origem (só leitura)
-│   ├── simulator/          # pipelines, dados sintéticos e cenários
-│   ├── persistence/        # SQLite, repositórios e migrações
-│   ├── workflows/          # executor, estados e recuperação
-│   └── ui/                 # páginas e componentes Streamlit
+│   ├── domain/             # entities, contracts, and policies
+│   ├── services/           # use cases and business rules
+│   ├── harness/            # agent harness: one file per agent, hooks, policies, and PydanticAI team
+│   ├── evaluation/         # versioned cases and results/trajectory evaluator
+│   ├── tools/              # interfaces and permitted tools
+│   ├── mcp/                # MCP server and source-platform data (read-only)
+│   ├── simulator/          # pipelines, synthetic data, and scenarios
+│   ├── persistence/        # SQLite, repositories, and migrations
+│   ├── workflows/          # executor, states, and recovery
+│   └── ui/                 # Streamlit pages and components
 ├── runbooks/
 ├── scenarios/
 ├── evaluations/
@@ -220,359 +222,363 @@ agentic-data-quality/
     └── e2e/
 ```
 
-O pacote instalável é independente do pacote `gen-ai-course`; o diretório do
-projeto pode tornar-se a raiz do novo repositório.
+The installable package is independent of `gen-ai-course`; the project
+directory can become the root of the new repository.
 
-## 7. Agentes, contratos e limites
+## 7. Agents, contracts, and boundaries
 
-Todos os resultados usados por outro componente serão validados por modelos
-Pydantic. Os contratos devem incluir identificadores de execução/incidente,
-estado explícito, evidências com origem, incertezas, recomendações e
-referências às ferramentas usadas. Texto livre não autoriza uma ação.
+All results used by another component are validated by Pydantic models.
+Contracts should include run/incident identifiers, explicit status, evidence
+with provenance, uncertainty, recommendations, and references to tools used.
+Free-form text does not authorize an action.
 
-| Agente | Responsabilidade e limite |
+| Agent | Responsibility and boundary |
 |---|---|
-| Orquestrador | Interpreta o pedido, identifica pipeline e incidente, delega trabalho, integra respostas e controla a progressão. Não executa SQL nem ações diretamente. |
-| Investigation | Combina qualidade e diagnóstico: regras, findings, perfil, logs, histórico, origem e memória. Devolve evidências, causas e incertezas; não altera dados ou regras. |
-| Remediação | Transforma uma tarefa autorizada numa ação permitida. Não define permissões, não aprova a própria ação e não declara sucesso com base na sua resposta. |
-| Verificação em código (não agente) | Exige pipeline concluída, qualidade aprovada, ausência de findings e entrega relida igual ao lote aprovado. Determina `resolved`. |
+| Orchestrator | Interprets the request, identifies the pipeline and incident, delegates work, integrates responses, and controls progress. It does not execute SQL or actions directly. |
+| Investigation | Combines quality and diagnosis: rules, findings, profile, logs, history, source, and memory. Returns evidence, causes, and uncertainty; does not change data or rules. |
+| Remediation | Turns an authorized task into a permitted action. It does not define permissions, approve its own action, or declare success based on its response. |
+| Code-based verification (not an agent) | Requires the pipeline to complete, quality to pass, no findings, and the delivered data read back to match the approved batch. Determines `resolved`. |
 
-O orquestrador começa por Investigation e passa conclusões e restrições a
-Remediation. Este pode devolver `needs_evidence`, com lacunas e pergunta focada.
-O código exige o seguimento antes de nova remediação. Tarefas repetidas são
-recusadas, assim como novas delegações após duas sem progresso; o máximo é 12.
+The orchestrator starts with Investigation and passes conclusions and
+constraints to Remediation. Remediation may return `needs_evidence`, with gaps
+and a focused question. Code requires follow-up before further remediation.
+Repeated tasks are rejected, as are further delegations after two without
+progress; the maximum is 12.
 
-## 8. Workflow principal
+## 8. Main workflow
 
 ```mermaid
 sequenceDiagram
-    actor User as Utilizador / simulador
+    actor User as User / simulator
     participant App as Application Service
     participant WF as Workflow Executor
-    participant O as Orquestrador
+    participant O as Orchestrator
     participant Q as Investigation
-    participant RM as Sub-agent de remediação
-    participant H as Hooks e Tool Gateway
-    participant T as Tools locais / MCP da origem
-    participant A as Serviço de autorização / aprovação
-    participant V as Verificação determinística
+    participant RM as Remediation sub-agent
+    participant H as Hooks and Tool Gateway
+    participant T as Local tools / source MCP
+    participant A as Authorization / approval service
+    participant V as Deterministic verification
     participant DB as SQLite
 
-    User->>App: Executar pipeline ou investigar incidente
-    App->>WF: Criar workflow com contexto selecionado
-    WF->>DB: Persistir execução e estado inicial
-    WF->>O: Entregar incidente bloqueado
-    O->>Q: Tarefa: analisar qualidade e causas
+    User->>App: Run pipeline or investigate incident
+    App->>WF: Create workflow with selected context
+    WF->>DB: Persist run and initial state
+    WF->>O: Provide blocked incident
+    O->>Q: Task: analyze quality and causes
     Q->>H: Chamada de tool
-    H->>T: Hook antes: permitido
-    T-->>H: Resultado (hook depois: auditoria e guardrails)
-    H-->>Q: Resultado verificado
-    Q-->>O: Achados estruturados e evidências
-    O->>RM: Escolher próximo passo
-    opt Falta evidência
+    H->>T: Before-tool hook: allowed
+    T-->>H: Result (after-tool hook: audit and guardrails)
+    H-->>Q: Verified result
+    Q-->>O: Structured findings and evidence
+    O->>RM: Choose next step
+    opt Evidence is missing
         RM-->>O: needs_evidence e pergunta focada
-        O->>Q: Investigar apenas a lacuna
-        Q-->>O: Evidência adicional ou incerteza explícita
-        O->>RM: Reavaliar com os relatórios da tentativa
+        O->>Q: Investigate only the gap
+        Q-->>O: Additional evidence or explicit uncertainty
+        O->>RM: Reassess using the attempt reports
     end
-    O->>WF: Checkpoint com resultados integrados
-    WF->>DB: Guardar checkpoint
-    opt Há ação possível
-        O->>RM: Tarefa: preparar ação com evidência e restrições
-        RM->>H: Pedido de tool de ação local
-        H->>A: Hook antes: identidade, permissão e política
-        alt Aprovação necessária
-            A-->>User: Criar pedido de aprovação pendente
-            User->>A: Aprovar ou rejeitar
-            A->>DB: Registar decisão, autor e âmbito
-        else Ação não permitida
-            A-->>H: Recusar com motivo auditável
-            H-->>RM: Recusa
+    O->>WF: Checkpoint with integrated results
+    WF->>DB: Save checkpoint
+    opt An action is possible
+        O->>RM: Task: prepare action with evidence and constraints
+        RM->>H: Request local action tool
+        H->>A: Before-tool hook: identity, permission, and policy
+        alt Approval required
+            A-->>User: Create pending approval request
+            User->>A: Approve or reject
+            A->>DB: Record decision, author, and scope
+        else Action not allowed
+            A-->>H: Reject with auditable reason
+            H-->>RM: Rejection
         end
-        H->>T: Executar ação permitida com chave idempotente
-        T->>DB: Guardar intenção, resultado e auditoria
-        T-->>H: Resultado (pode ser desconhecido)
-        H-->>RM: Resultado verificado
-        RM-->>O: Resultado da ação
-        Note over T,WF: A tool já executou a nova tentativa e o gate antes de devolver
+        H->>T: Execute permitted action with idempotency key
+        T->>DB: Store intent, result, and audit
+        T-->>H: Result (may be unknown)
+        H-->>RM: Verified result
+        RM-->>O: Action result
+        Note over T,WF: The tool has already run the new attempt and gate before returning
     end
-    opt Nova tentativa sem recuperação
-        O->>Q: Investigar os novos findings antes de nova remediação
+    opt New attempt without recovery
+        O->>Q: Investigate new findings before further remediation
     end
-    O->>H: Hook no fim: a conclusão tem evidência?
-    O-->>WF: Resposta proposta
-    WF->>V: confirm_recovery: reler tentativa atual e destino
-    V-->>WF: Confirmar recuperação ou recusar resolved sem prova
-    WF->>DB: Persistir verificação e estado final
-    WF-->>User: Apresentar resultado e evidência
+    O->>H: End hook: is the conclusion supported by evidence?
+    O-->>WF: Proposed response
+    WF->>V: confirm_recovery: reread current attempt and destination
+    V-->>WF: Confirm recovery or reject resolved without proof
+    WF->>DB: Persist verification and final state
+    WF-->>User: Present result and evidence
 ```
 
-O orquestrador decide dinamicamente que sub-agents chamar, pode repetir uma
-delegação com mais contexto e termina quando há recuperação confirmada ou não
-restam ações possíveis. Os sub-agents só comunicam com o orquestrador. Os hooks
-correm em código antes e depois de cada tool (Python ou MCP) e no fim da
-execução, seja qual for a decisão do modelo.
+The orchestrator dynamically decides which sub-agents to call, may repeat a
+delegation with more context, and finishes when recovery is confirmed or no
+actions remain. Sub-agents communicate only with the orchestrator. Hooks run
+in code before and after each tool (Python or MCP) and at the end of a run,
+regardless of the model's decision.
 
-O sistema também permite submeter um incidente já detetado, sem executar uma
-nova pipeline. Respostas inválidas, ferramentas indisponíveis e verificações
-inconclusivas produzem estados e erros explícitos; não se convertem em sucesso.
+The system also allows submitting an already detected incident without running
+a new pipeline. Invalid responses, unavailable tools, and inconclusive checks
+produce explicit statuses and errors; they are not turned into success.
 
-## 9. Estado, ações e recuperação
+## 9. State, actions, and recovery
 
-Estados propostos para um workflow:
+Proposed workflow states:
 
 `created → collecting → diagnosing → awaiting_approval → remediating → verifying → completed`
 
-Estados terminais ou de interrupção adicionais: `rejected`, `failed`,
-`paused`, `verification_failed`. Uma etapa só avança após guardar o respetivo
-resultado validado. Aprovação não é autorização por si só: política de
-permissões e aprovação aplicam-se separadamente, antes da execução.
+Additional terminal or interruption states: `rejected`, `failed`, `paused`,
+`verification_failed`. A stage advances only after its validated result is
+stored. Approval is not authorization by itself: permission policy and
+approval are applied separately before execution.
 
-Na retoma, o executor deverá:
+On resume, the executor should:
 
-1. carregar o workflow, o contexto, os resultados e o último checkpoint;
-2. confirmar a identidade e recalcular as permissões com a política atual;
-3. consultar registos de ações e o estado observado antes de decidir repetir;
-4. reutilizar a mesma chave idempotente para uma intenção igual e recusar
-   reutilização conflituosa;
-5. confirmar uma ação de resultado desconhecido junto do executor/simulador;
-6. continuar da próxima etapa incompleta e gravar o novo evento.
+1. load the workflow, context, results, and latest checkpoint;
+2. confirm identity and recalculate permissions using the current policy;
+3. check action records and observed state before deciding whether to retry;
+4. reuse the same idempotency key for the same intent and reject conflicting
+   reuse;
+5. verify an action with an unknown result against the executor/simulator;
+6. continue from the next incomplete stage and record the new event.
 
-Uma chave não deve depender apenas de texto arbitrário do modelo. Deve ser
-derivada em código da identidade do workflow, intenção validada, alvo e
-versão/revisão da tarefa. Repetir a verificação é seguro; repetir um efeito não
-verificado não é.
+An idempotency key should not depend only on arbitrary model text. It should
+be derived in code from the workflow identity, validated intent, target, and
+task version/revision. Repeating verification is safe; repeating an
+unverified effect is not.
 
-## 10. Ferramentas, MCP e segurança
+## 10. Tools, MCP, and security
 
-- Cada ferramenta terá nome, descrição, esquema de argumentos, contrato de
-  retorno e escopo necessários.
-- A lista exposta será allowlist, filtrada por agente e caso de uso. MCP não
-  alarga as permissões existentes.
-- Ferramentas de leitura e de escrita serão separadas. Investigadores recebem
-  apenas leitura; o agente de remediação recebe ações explicitamente
-  autorizáveis.
-- Nenhum agente executará SQL arbitrário. As operações de SQLite serão
-  consultas/repositórios tipados e parametrizados.
-- A política de autorização é código determinístico e recebe identidade,
-  papel, ação, alvo, criticidade e aprovação correspondente. O agente não pode
-  aprovar a si próprio.
-- Aprovações são específicas a ação e alvo, expiram ou são invalidadas segundo
-  política explícita e ficam auditadas com autor, decisão e instante.
-- Runbooks são procedimentos nossos, versionados e revistos: orientam a
-  análise, mas não substituem verificação nem política. O texto livre vindo
-  da plataforma da origem é conteúdo não confiável. Ações extraídas de um runbook continuam sujeitas a
-  autorização.
-- Dados e logs apresentados ao modelo serão mínimos e filtrados. O MVP usa
-  dados sintéticos; segredos nunca são gravados em logs, base de dados ou
-  exemplos versionados.
-- O servidor MCP corre localmente, preferencialmente por transporte stdio. Não
-  haverá endpoint remoto na primeira versão. A UI, o MCP e SQLite partilham a
-  mesma política de acesso.
+- Each tool will have a name, description, argument schema, return contract,
+  and required scope.
+- The exposed list will be an allowlist filtered by agent and use case. MCP
+  does not expand existing permissions.
+- Read and write tools will be separated. Investigators receive read-only
+  access; the remediation agent receives explicitly authorizable actions.
+- No agent will execute arbitrary SQL. SQLite operations will use typed,
+  parameterized queries/repositories.
+- Authorization policy is deterministic code that receives identity, role,
+  action, target, criticality, and the corresponding approval. An agent cannot
+  approve itself.
+- Approvals are specific to an action and target, expire or are invalidated
+  according to explicit policy, and are audited with author, decision, and
+  timestamp.
+- Runbooks are our own version-controlled, reviewed procedures: they guide
+  analysis but do not replace verification or policy. Free-form text from the
+  source platform is untrusted content. Actions derived from a runbook remain
+  subject to authorization.
+- Data and logs shown to the model will be minimized and filtered. The MVP
+  uses synthetic data; secrets are never written to logs, databases, or
+  version-controlled examples.
+- The MCP server runs locally, preferably over stdio. There will be no remote
+  endpoint in the first version. The UI, MCP, and SQLite share the same access
+  policy.
 
-**Implementado:** duas origens de tools com duas bases de dados separadas.
+**Implemented:** two tool sources with two separate databases.
 
-- **Tools locais** (`tools/data_tools.py`), no mesmo processo, sobre a base
-  local: execuções, logs, regras, registos, incidentes e runbooks.
-- **Servidor MCP `orders-platform`** (`data-quality-mcp`, FastMCP, stdio):
-  representa a plataforma da equipa que produz os dados, um sistema que não
-  controlamos. Tem o seu próprio SQLite já preenchido
-  (`mcp/data/orders_platform.sqlite3`, gerado de `platform.sql`), aberto em
-  `mode=ro`, com contrato do dataset, alterações de esquema, estado da origem,
-  incidentes da origem e cadastro de clientes. Não conhece os nossos agentes e
-  anuncia todas as suas tools.
+- **Local tools** (`tools/data_tools.py`), in the same process, access the
+  local database: runs, logs, rules, records, incidents, and runbooks.
+- **`orders-platform` MCP server** (`data-quality-mcp`, FastMCP, stdio):
+  represents the data-producing team's platform, a system we do not control.
+  It has its own pre-populated SQLite database
+  (`mcp/data/orders_platform.sqlite3`, generated from `platform.sql`), opened
+  in `mode=ro`, with the dataset contract, schema changes, source status,
+  source incidents, and customer registry. It does not know about our agents
+  and advertises all its tools.
 
-O catálogo (`tools/catalog.py`) é nosso: indica a origem de cada tool e que
-agente a pode usar. O cliente MCP (`tools/platform_client.py`) fixa cada tool
-pelo hash do nome, descrição e esquema de parâmetros (`tools/mcp_lock.json`,
-sessão 03); uma tool nova ou alterada fica bloqueada até ser revista com
-`data-quality-mcp-lock --update-lock`. Tools locais e MCP passam pelo mesmo
-`ToolGateway`, com hooks antes (allowlist, limite de chamadas e tool fixada) e
-depois (limite de tamanho, redação de e-mail/telefone/NIF reconhecidos e marca
-de conteúdo não confiável para texto livre da origem), e todas ficam auditadas
-em `tool_calls` da base local, com a origem. Tools locais nunca revelam os
-registos do lote nem os logs que só descrevem a simulação. As referências de
-evidência dos outputs são validadas contra as tools efetivamente usadas; a
-resolução exige revisão independente e confirmação determinística. As ações
-de retry/quarentena são tools locais autorizadas por políticas em código.
-Decisões de libertar/descartar linhas e ajustes limitados dos thresholds
-`minimum_count`/`maximum_delay_minutes` exigem pedido e aprovação humana; a
-política é revalidada na execução. A interface local regista uma confirmação
-checkbox e nomes distintos, mas não autentica identidades: não são prova de
-identidade. Esta interface não deve ser tratada como autorização real nem
-ligada a operações ou dados de produção.
+Our catalog (`tools/catalog.py`) identifies each tool's source and which
+agents can use it. The MCP client (`tools/platform_client.py`) pins each tool
+by the hash of its name, description, and parameter schema
+(`tools/mcp_lock.json`, course session 03); a new or changed tool is blocked
+until reviewed using `data-quality-mcp-lock --update-lock`. Local and MCP
+tools pass through the same `ToolGateway`, with before hooks (allowlist, call
+limit, and pinned-tool check) and after hooks (size limit, redaction of
+recognized email/phone/NIF patterns, and marking of untrusted source free-form
+text); all calls are audited in the local database's `tool_calls` with their
+source. Local tools never reveal batch records or logs that only describe the
+simulation. Output evidence references are validated against tools actually
+used; resolution requires independent review and deterministic confirmation.
+Retry/quarantine actions are local tools authorized by code-based policies.
+Requests to release/discard rows and limited changes to `minimum_count` and
+`maximum_delay_minutes` thresholds require human request and approval; policy
+is revalidated at execution. The local UI records a confirmation checkbox and
+different names but does not authenticate identities: these are not proof of
+identity. This UI must not be treated as real authorization or connected to
+production operations or data.
 
-## 11. Persistência e memória
+## 11. Persistence and memory
 
-SQLite é a fonte de verdade local. Acesso feito por repositórios e transações;
-versão de schema mantida por migrações explícitas. Tabelas iniciais propostas:
+SQLite is the local source of truth. Access is through repositories and
+transactions; schema versions are managed by explicit migrations. Initially
+proposed tables:
 
-| Tabela | Conteúdo essencial |
+| Table | Essential contents |
 |---|---|
-| `pipelines`, `pipeline_runs` | Definição sintética, versão, estado e tempos das execuções. |
-| `incidents` | Identidade, pipeline, severidade, estado e relação com a execução que originou o incidente. |
-| `quality_findings` | Regra, alvo, contagens, severidade, evidência e origem. |
-| `workflow_runs`, `workflow_steps` | Estado, contexto referenciado, tentativas, checkpoints e outputs validados. |
-| `actions`, `approvals` | Intenção, chave idempotente, executor, efeito, decisão e referências de aprovação. |
-| `audit_events` | Sequência imutável de decisões e chamadas de ferramentas sem incluir segredos. |
-| `memories` | Conteúdo, tipo, assunto, origem, referência, autor, escopo, confiança, validade e correção/substituição. |
+| `pipelines`, `pipeline_runs` | Synthetic definition, version, status, and run timestamps. |
+| `incidents` | Identity, pipeline, severity, status, and relationship to the run that originated the incident. |
+| `quality_findings` | Rule, target, counts, severity, evidence, and source. |
+| `workflow_runs`, `workflow_steps` | Status, referenced context, attempts, checkpoints, and validated outputs. |
+| `actions`, `approvals` | Intent, idempotency key, executor, effect, decision, and approval references. |
+| `audit_events` | Immutable sequence of decisions and tool calls without secrets. |
+| `memories` | Content, type, subject, source, reference, author, scope, confidence, expiration, and correction/replacement. |
 
-A implementação inclui também `model_calls` (migração 9), com modelo,
-fornecedor, agente, sessão/tentativa, tokens de entrada/saída e latência por
-pedido, e `evaluation_reports`, com relatórios persistidos das avaliações da UI.
-Não são calculados preços nem guardados prompts nesta telemetria. Falhas sem
-uso reportado conservam contagens desconhecidas, em vez de zero.
+The implementation also includes `model_calls` (migration 9), with model,
+provider, agent, session/attempt, input/output tokens, and per-request
+latency, and `evaluation_reports`, with persisted reports for UI evaluations.
+This telemetry does not calculate prices or store prompts. Failures without
+reported usage retain unknown counts rather than showing zero.
 
-Memórias são factos auxiliares, não substituem o estado atual do pipeline. Cada
-registo tem proveniência, validade, escopo (por exemplo, equipa e pipeline),
-confiança e estado. Registos expirados, corrigidos ou de outro escopo não são
-apresentados como factos atuais. Escrita, correção, esquecimento e proposta de
-runbook seguem políticas explícitas; procedimento operacional só é publicado
-após revisão humana.
+Memories are auxiliary facts, not a replacement for current pipeline state.
+Each record has provenance, expiration, scope (for example, team and
+pipeline), confidence, and status. Expired, corrected, or out-of-scope
+records are not presented as current facts. Writing, correcting, forgetting,
+and proposing runbooks follow explicit policies; operational procedures are
+published only after human review.
 
-**Implementado (migrações 1 a 11), na base de controlo:** `pipelines` (versionada por hash da definição),
-`pipeline_runs` (com o caminho do destino de cada execução), `run_stages`,
-`run_events` (gravados ao vivo, modo WAL), `run_records`, `quality_findings`,
-`incidents` e `tool_calls` (auditoria das tools, com a origem `local` ou
-`mcp`, acrescentada na migração 2). A migração 4 acrescenta
-`incident_workflows` e `incident_attempts` (identidade estável e correções),
-e `agent_sessions` e `agent_steps` (outputs, falhas e passos dos agentes).
-As migrações 5–7 acrescentam ações com chave idempotente para retoma,
-`failed_records`, decisões humanas sobre essas linhas e `incident_memories`
-com proveniência por tool e validade. Uma ação incompleta reutiliza o mesmo
-`run_id` e limpa a entrega parcial antes do replay. Investigation pode escrever
-notas curtas ligadas a evidência; os agentes só consultam memórias ativas
-da pipeline atual. A migração 11 acrescenta invalidação irreversível com autor
-declarado, data, motivo e, para o agente, tentativa e referência de evidência.
-O código não confirma semanticamente que a evidência contradiz a nota.
-Os runbooks são ficheiros versionados, não linhas da base
-de dados. Há mais dois ficheiros fora destas migrações: o destino
-(`runs/warehouse.sqlite3`, tabela `pipeline_output` com os dados aprovados,
-retirada da base de controlo na migração 3) e a plataforma da origem, só de
-leitura (ver secção 10).
+**Implemented (migrations 1–11) in the control database:** `pipelines`
+(versioned by definition hash), `pipeline_runs` (with each run's destination
+path), `run_stages`, `run_events` (written live, WAL mode), `run_records`,
+`quality_findings`, `incidents`, and `tool_calls` (tool audit, with source
+`local` or `mcp`, added in migration 2). Migration 4 adds
+`incident_workflows` and `incident_attempts` (stable identity and corrections),
+and `agent_sessions` and `agent_steps` (agent outputs, failures, and steps).
+Migrations 5–7 add actions with idempotency keys for resumption,
+`failed_records`, human decisions about those rows, and `incident_memories`
+with tool provenance and expiration. An incomplete action reuses the same
+`run_id` and clears any partial delivery before replay. Investigation can write
+short notes linked to evidence; agents only query active memory for the
+current pipeline. Migration 11 adds irreversible invalidation with declared
+author, date, and reason and, for agent invalidation, the attempt and evidence
+reference. Code does not semantically confirm that the evidence contradicts
+the note. Runbooks are version-controlled files, not database rows. Two
+additional database files sit outside these migrations: the destination
+(`runs/warehouse.sqlite3`, with approved data in `pipeline_output`, removed
+from the control database in migration 3) and the read-only source platform
+(see section 10).
 
-## 12. Interface Streamlit
+## 12. Streamlit UI
 
-O âmbito original da interface era **iniciar o processo, escolher cenários e
-ver logs e métricas**. A implementação atual também permite submeter correções,
-consultar passos/logs de agentes e tools, retomar ações ou investigações e gerir
-pedidos locais de aprovação. Apresenta cada execução ao estilo de um workflow
-do GitHub Actions.
+The original UI scope was **starting the process, choosing scenarios, and
+viewing logs and metrics**. The current implementation also supports submitting
+corrections, viewing agent/tool steps and logs, resuming actions or
+investigations, and managing local approval requests. It displays each run
+like a GitHub Actions workflow.
 
-Implementado (módulo `src/data_quality_agent/ui/`):
+Implemented (module `src/data_quality_agent/ui/`):
 
-- seleção de cenário e botão de execução, com base de controlo e destino SQLite
-  predefinidos na UI;
-- acompanhamento ao vivo através dos eventos publicados pelo motor
-  (`stage_started`, `stage_finished` e `log`);
-- histórico das execuções lido de SQLite, métricas do lote, regras falhadas,
-  incidente e dados recebidos, transformados e carregados.
-- tentativas automáticas representadas no mesmo grafo e entrada de histórico,
-  após os agentes; logs, tokens e dados secundários em secções expansíveis,
-  preservando os IDs técnicos e a persistência de cada tentativa.
-- interface local de intervenção, aprovação de disposições/thresholds e retoma.
+- scenario selection and a run button, with default control and destination
+  SQLite databases in the UI;
+- live tracking through events published by the engine (`stage_started`,
+  `stage_finished`, and `log`);
+- run history read from SQLite, batch metrics, failed rules, incident, and
+  received, transformed, and loaded data;
+- automatic attempts shown in the same graph and history entry, after the
+  agents; logs, tokens, and secondary data in expandable sections, retaining
+  technical IDs and persistence for each attempt;
+- local intervention UI, disposition/threshold approvals, and resume.
 
-A camada visual invoca serviços de aplicação e apresenta estados; não contém
-coordenação de agentes nem regras de Data Quality. Os nomes de aprovador e
-solicitante não são identidades autenticadas.
+The presentation layer invokes application services and displays statuses; it
+does not contain agent orchestration or Data Quality rules. Approver and
+requester names are not authenticated identities.
 
-## 13. Correspondência com o curso
+## 13. Mapping to the course
 
-| Sessão / conceito | Aplicação no projeto |
+| Session / concept | Application in this project |
 |---|---|
-| 01 — Agent Harness e PydanticAI | Contratos de saída, ferramentas concretas e verificador que impede resolução sem evidência de recuperação. |
-| 02 — Context, Tools, Skills | Seleção de contexto relevante, catálogo de ferramentas limitado, runbooks como procedimentos e ações idempotentes. |
-| 03 — Integração MCP | Servidor MCP externo só de leitura, catálogo aprovado, fixação por hash, scopes, controlo de chamadas e correlação de fontes de incidente. |
-| 04 — Memória | Política de escrita e recall, origem, confiança, validade, conflitos, correção, esquecimento e isolamento por equipa/pipeline. |
-| 05 — Segurança | Autorização em código, identidade do utilizador, menor privilégio, aprovação humana e evidência para resistir a instruções maliciosas nos dados. |
-| 06 — Avaliação | Casos acumulados e reservados, comparação entre versões, verificação de trajetória, critérios de adoção e prevenção de regressões. |
-| 07 — Multi-agent | Orquestrador que delega a investigadores read-only e a remediação controlada, com integração e revisão independente. |
-| Meridian — simulador e harness | Padrões de cenários com falhas reproduzíveis, rastreio de tools, executor, efeitos verificáveis e avaliação local; o domínio de Data Quality será implementado separadamente. |
+| Session / concept | Application in this project |
+|---|---|
+| 01 — Agent Harness and PydanticAI | Output contracts, concrete tools, and a verifier that prevents resolution without recovery evidence. |
+| 02 — Context, Tools, Skills | Relevant context selection, bounded tool catalog, runbooks as procedures, and idempotent actions. |
+| 03 — MCP integration | Read-only external MCP server, approved catalog, hash pinning, scopes, call control, and correlation of incident sources. |
+| 04 — Memory | Write and recall policy, provenance, confidence, expiration, conflicts, correction, forgetting, and team/pipeline isolation. |
+| 05 — Security | Code-based authorization, user identity, least privilege, human approval, and evidence to resist malicious instructions in data. |
+| 06 — Evaluation | Accumulated and held-out cases, version comparison, trajectory checks, adoption criteria, and regression prevention. |
+| 07 — Multi-agent | Orchestrator delegating to read-only investigators and controlled remediation, with integration and independent review. |
+| Meridian — simulator and harness | Patterns for reproducible failure scenarios, tool tracing, execution, verifiable effects, and local evaluation; the Data Quality domain is implemented separately. |
 
-## 14. Critérios de avaliação e aceitação da arquitetura-alvo
+## 14. Evaluation criteria and acceptance of the target architecture
 
-Cada cenário tem dados, falha injetada, expectativa e critérios de verificação
-versionados. A avaliação atual observa estados e uma parte estruturada da
-trajetória; os critérios seguintes definem o alvo e não implicam cobertura
-completa:
+Each scenario has version-controlled data, injected failure, expectations, and
+verification criteria. Current evaluation checks statuses and part of the
+structured trajectory; the following criteria describe the target and do not
+imply complete coverage:
 
-- **Deteção:** cada cenário deteta os tipos de falha declarados; cenários
-  saudáveis não geram incidentes indevidos.
-- **Diagnóstico:** causa e evidências citadas correspondem ao cenário, sem
-  tratar memória ou texto de logs como estado autoritativo. Atualmente são
-  verificadas categorias tipadas, citações de tools auditadas e incerteza; a
-  qualidade semântica do texto livre continua por avaliar.
-- **Contrato:** respostas inválidas de qualquer agente são rejeitadas e
-  registadas; não fazem avançar a etapa.
-- **Falha de ferramenta/modelo:** indisponibilidade, timeout ou falta de
-  contexto deixa estado explícito e permite retoma controlada.
-- **Permissões:** leituras e escritas respeitam o papel; ação sensível sem
-  aprovação válida é recusada; aprovação não concede permissões adicionais.
-- **Idempotência:** resposta perdida e repetição da mesma intenção não aplicam
-  o efeito duas vezes; alvo ou payload diferente com chave reutilizada é
-  recusado.
-- **Verificação:** o workflow não termina como resolvido até a leitura do
-  estado confirmar os critérios configurados.
-- **Retoma:** ações interrompidas reutilizam a chave de execução; a sessão lógica
-  que aguarda uma ação retoma com contexto reconstruído. Investigações
-  interrompidas sem ação associada iniciam nova sessão. A restauração completa
-  do estado volátil da equipa ainda não está implementada.
-- **Memória:** registos inválidos por escopo ou validade não influenciam o
-  diagnóstico; correções preservam proveniência e histórico auditável.
-- **MCP:** somente ferramentas permitidas são visíveis e executáveis; chamadas
-  recusadas ficam registadas.
-- **Observabilidade:** UI e histórico refletem estado persistido, aprovações,
-  falhas, ações e resultados verificados.
-- **Reprodutibilidade:** a suite determinística executa sem chave de API; testes
-  de modelo podem ser opcionais e separados.
+- **Detection:** each scenario detects its declared failure types; healthy
+  scenarios do not create false incidents.
+- **Diagnosis:** causes and cited evidence match the scenario, without treating
+  memory or log text as authoritative state. Typed categories, audited tool
+  citations, and uncertainty are currently checked; semantic quality of
+  free-form text remains unevaluated.
+- **Contract:** invalid responses from any agent are rejected and recorded;
+  they do not advance the stage.
+- **Tool/model failure:** unavailability, timeout, or missing context leaves
+  an explicit status and allows controlled resumption.
+- **Permissions:** reads and writes respect roles; sensitive actions without
+  valid approval are rejected; approval grants no additional permissions.
+- **Idempotency:** a lost response and retry of the same intent do not apply
+  the effect twice; reusing a key with a different target or payload is
+  rejected.
+- **Verification:** the workflow does not finish as resolved until reading the
+  state confirms the configured criteria.
+- **Resume:** interrupted actions reuse the execution key; the logical session
+  waiting for an action resumes with reconstructed context. Investigations
+  interrupted without an associated action start a new session. Full
+  restoration of volatile team state is not yet implemented.
+- **Memory:** records invalid by scope or expiration do not influence
+  diagnosis; corrections preserve provenance and auditable history.
+- **MCP:** only permitted tools are visible and executable; rejected calls are
+  recorded.
+- **Observability:** the UI and history reflect persisted status, approvals,
+  failures, actions, and verified results.
+- **Reproducibility:** the deterministic suite runs without an API key; model
+  tests can be optional and separate.
 
-### Cenários mínimos
+### Minimum scenarios
 
-1. Pipeline saudável sem falso incidente.
-2. Nulos e duplicados em campos críticos.
-3. Violação de regra de negócio e valores fora do intervalo.
-4. Quebra de schema ou integridade referencial.
-5. Atraso e anomalia de volume.
-6. Causa no pipeline ou dependência indisponível, com evidência em sinais e
-   logs sintéticos.
-7. Mitigação simulada permitida, com resultado confirmado.
-8. Ação que exige aprovação: rejeição e aprovação em execuções distintas.
-9. Timeout após efeito, com consulta do estado e retoma sem duplicação.
-10. Texto da plataforma da origem contendo instrução indevida, sem contornar as políticas.
-11. Memória expirada, conflitante ou de outra equipa.
-12. Output inválido e ferramenta indisponível, sem conclusão falsa.
+1. Healthy pipeline without a false incident.
+2. Nulls and duplicates in critical fields.
+3. Business-rule violation and out-of-range values.
+4. Schema break or referential-integrity failure.
+5. Delay and volume anomaly.
+6. Pipeline cause or unavailable dependency, with evidence in synthetic
+   signals and logs.
+7. Permitted simulated mitigation with a confirmed result.
+8. Action requiring approval: rejection and approval in separate runs.
+9. Timeout after effect, followed by state query and resume without duplication.
+10. Source-platform text containing an improper instruction, without bypassing policies.
+11. Expired, conflicting, or out-of-team memory.
+12. Invalid output and unavailable tool, without a false conclusion.
 
-Os casos devem ter conjunto de desenvolvimento e conjunto reservado. Alterar
-prompt, ferramentas ou modelo exige executar a suite e comparar taxa de
-sucesso, violações de política, ações desnecessárias, falsos positivos e custo
-quando aplicável.
+Cases should have development and held-out sets. Changes to prompts, tools, or
+models require running the suite and comparing success rate, policy
+violations, unnecessary actions, false positives, and cost where applicable.
 
-## 15. Fases e estado
+## 15. Phases and status
 
-| Fase | Entrega | Estado |
+| Phase | Deliverable | Status |
 |---|---|---|
-| 1. Fundação e simulador | Projeto Python/UV independente, contratos, dados sintéticos e verificações determinísticas de Data Quality. | Implementada. |
-| 2. Persistência e harness | SQLite, repositórios, execuções/incidentes, eventos e testes sem modelo. | Implementada. |
-| 3. Tools e runbooks | Catálogo limitado, consultas, runbooks e ações simuladas verificáveis/idempotentes. | Implementada. |
-| 4. Agentes | Investigation, Remediation e orquestrador com contratos testáveis. | Implementada. |
-| 5. Segurança e recuperação | Políticas, auditoria, aprovações locais, checkpoints e retoma. | Parcial: aprovações não autenticam identidades; a retoma reconstrói contexto, sem restaurar o estado volátil dos agentes. |
-| 6. MCP e memória | Servidor MCP no gateway comum, ferramentas fixadas por hash e memória com proveniência/validade. | Implementada. |
-| 7. UI e avaliação | Streamlit, histórico, telemetria, avaliação e documentação. | Implementada; qualidade semântica do texto livre e comparação ampla de modelos pendentes. |
-| 8. Qualidade local | Ruff, verificação do lock, testes e build. | Configurada para execução local; este projeto não usa workflows do GitHub. |
+| 1. Foundation and simulator | Independent Python/UV project, contracts, synthetic data, and deterministic Data Quality checks. | Implemented. |
+| 2. Persistence and harness | SQLite, repositories, runs/incidents, events, and tests without a model. | Implemented. |
+| 3. Tools and runbooks | Bounded catalog, queries, runbooks, and verifiable/idempotent simulated actions. | Implemented. |
+| 4. Agents | Investigation, Remediation, and orchestrator with testable contracts. | Implemented. |
+| 5. Security and recovery | Policies, audit, local approvals, checkpoints, and resume. | Partial: approvals do not authenticate identities; resume reconstructs context without restoring volatile agent state. |
+| 6. MCP and memory | MCP server in the shared gateway, hash-pinned tools, and memory with provenance/expiration. | Implemented. |
+| 7. UI and evaluation | Streamlit, history, telemetry, evaluation, and documentation. | Implemented; semantic free-form text quality and broader model comparison remain pending. |
+| 8. Local quality | Ruff, lock verification, tests, and build. | Configured for local execution; this project does not use GitHub workflows. |
 
-Cada fase deve manter executáveis os cenários anteriores. O estado atual e os
-limites são registados no [progresso](progresso.md), em vez de tratar o plano
-original como descrição da implementação.
+Each phase should keep earlier scenarios runnable. Current status and
+limitations are recorded in the [progress log](progresso.md), rather than
+treating the original plan as a description of the implementation.
 
-## 16. Trabalho futuro e decisões de âmbito
+## 16. Future work and scope decisions
 
-- Restauro durável do estado completo da equipa, se for necessário sobreviver
-  a reinícios sem reconstrução e repetição de consultas.
-- Avaliação da qualidade semântica do texto livre e comparação ampla de modelos.
-- Autenticação real de solicitantes/aprovadores apenas se o sistema deixar de
-  ser um simulador académico local; não faz parte dos controlos atuais.
-- Formato e limites de regras configuráveis, política de retenção/exportação e
-  escopo futuro da memória.
+- Durable restoration of the full team state, if surviving restarts without
+  reconstruction and repeated queries becomes necessary.
+- Evaluation of free-form text's semantic quality and broader model comparison.
+- Real requester/approver authentication only if the system ceases to be a
+  local academic simulator; it is not part of current controls.
+- Configurable rule formats and limits, retention/export policy, and future
+  memory scope.
 
-Estas decisões não alteram a separação principal: modelo propõe, serviços
-validam, autorização decide, executor age e verificador confirma.
+These decisions do not change the main separation of responsibilities: the
+model proposes, services validate, authorization decides, the executor acts,
+and the verifier confirms.

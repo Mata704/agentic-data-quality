@@ -36,15 +36,15 @@ def confirm_recovery(
             )
         return outcome
     actions = [action for action in executed_actions if action.status == "executed"]
-    summary = "Recuperação confirmada por código: qualidade aprovada e entrega verificada."
+    summary = "Recovery confirmed by code: quality checks passed and delivery was verified."
     if actions:
         action_details = ", ".join(
             f"{action.action} ({action.detail})" if action.detail else action.action
             for action in actions
         )
         summary = (
-            f"Recuperação confirmada após executar {action_details}; qualidade aprovada e "
-            f"{len(run.output_records)} registos entregues."
+            f"Recovery confirmed after executing {action_details}; quality checks passed and "
+            f"{len(run.output_records)} records were delivered."
         )
     return outcome.model_copy(update={
         "status": "resolved",
@@ -53,5 +53,5 @@ def confirm_recovery(
             prior_outcome.probable_cause if prior_outcome is not None else outcome.probable_cause
         ),
         "actions_taken": [f"action:{action.action_id}" for action in actions],
-        "next_step": "Nenhuma correção adicional necessária.",
+        "next_step": "No further correction is needed.",
     })

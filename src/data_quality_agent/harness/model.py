@@ -17,7 +17,7 @@ MAX_TOOL_CALLS = 80
 def validate_model_name(name: str) -> str:
     name = name.strip()
     if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", name) or name.startswith("openai:"):
-        raise ValueError("Indica um identificador de modelo OpenAI válido, sem o prefixo openai:.")
+        raise ValueError("Enter a valid OpenAI model identifier without the openai: prefix.")
     return name
 
 
@@ -25,5 +25,5 @@ def configured_model(name: str = DEFAULT_MODEL) -> str:
     name = validate_model_name(name)
     load_dotenv()
     if not os.getenv("OPENAI_API_KEY"):
-        raise ValueError("OPENAI_API_KEY não está configurada. Os agentes não foram iniciados.")
+        raise ValueError("OPENAI_API_KEY is not configured. The agents were not started.")
     return f"openai:{name}"

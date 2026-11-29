@@ -15,7 +15,7 @@ from data_quality_agent.harness.specialists import (
 
 INSTRUCTIONS = """\
 You are the incident orchestrator. You have only delegation tools, not data or action tools.
-Use Portuguese. First ask investigation to diagnose the current attempt.
+Use English. First ask investigation to diagnose the current attempt.
 Pass its findings, evidence and constraints to remediation: it decides whether an automatic action applies
 (retry of a failed ingestion, quarantine of a few invalid records) and runs it if the policy allows.
 If remediation returns needs_evidence, ask investigation the focused follow_up_question only when

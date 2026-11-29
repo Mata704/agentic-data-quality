@@ -110,7 +110,7 @@ def evaluate_comparison(
     on_progress: Callable[[str], None] | None = None,
 ) -> EvaluationComparison:
     if not 1 <= len(models) <= 3 or len(set(models)) != len(models):
-        raise ValueError("Seleciona entre um e três modelos distintos.")
+        raise ValueError("Select between one and three distinct models.")
     started = datetime.now(timezone.utc)
     reports: list[EvaluationReport] = []
     error = None
@@ -161,7 +161,7 @@ def _evaluate(
     results = []
     for case_index, case in enumerate(cases, start=1):
         if on_progress is not None:
-            on_progress(f"Cenário {case_index}/{len(cases)}: {case.scenario_id}")
+            on_progress(f"Scenario {case_index}/{len(cases)}: {case.scenario_id}")
         started = perf_counter()
         service = PipelineService(
             workdir / case.scenario_id / "control.sqlite3",

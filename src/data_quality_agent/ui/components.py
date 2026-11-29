@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 SELECTED_KEY = "selected_run"
 NEXT_SELECTION_KEY = "next_selected_run"
 _HISTORY_BADGES = {status.value: label for status, label in RUN_BADGES.items()}
-_HISTORY_BADGES["running"] = "🟡 Em execução"
+_HISTORY_BADGES["running"] = "🟡 Running"
 _EXPANDED_STATES = {StepState.RUNNING, StepState.FAILED, StepState.WAITING}
 _GRAPH_COLORS = {
     StepState.QUEUED: "#8794a7",
@@ -43,12 +43,15 @@ _GRAPH_COLORS = {
 
 
 def select_model(*, key: str, require_choice: bool = False, disabled: bool = False) -> str:
+    model_key = f"{key}_model"
+    if st.session_state.get(model_key) == "Outro":
+        st.session_state[model_key] = "Other"
     selected = st.selectbox(
-        "Modelo OpenAI", [*SUGGESTED_MODELS, "Outro"],
-        index=None if require_choice else 0, key=f"{key}_model", disabled=disabled,
+        "OpenAI model", [*SUGGESTED_MODELS, "Other"],
+        index=None if require_choice else 0, key=model_key, disabled=disabled,
     )
-    if selected == "Outro":
-        return st.text_input("Identificador do modelo", key=f"{key}_custom_model", disabled=disabled)
+    if selected == "Other":
+        return st.text_input("Model identifier", key=f"{key}_custom_model", disabled=disabled)
     return selected or ""
 
 
@@ -119,7 +122,7 @@ def continuation_trackers(
     service: PipelineService, group: RunGroup,
 ) -> list[tuple[str, RunTracker]]:
     return [
-        (f"Tentativa automática {index}", RunTracker.from_events(service.runs.get_events(summary.run_id)))
+        (f"Automatic attempt {index}", RunTracker.from_events(service.runs.get_events(summary.run_id)))
         for index, summary in enumerate(group.secondary, start=1)
     ]
 
@@ -172,31 +175,31 @@ def _monitor_state(
     running_action = any(service.is_action_in_flight(action.action_id) for action in actions)
     if incident is not None:
         states = {
-            "investigating": ("Agentes a investigar", "A equipa está a analisar a tentativa atual."),
-            "correcting": ("Correção em processamento", "A nova tentativa está a ser processada."),
+            "investigating": ("Agents investigating", "The team is analyzing the current attempt."),
+            "correcting": ("Correction in progress", "The new attempt is being processed."),
             "waiting_for_action": (
-                "À espera da ação automática",
-                "A sessão dos agentes está em espera enquanto a ação é processada."
+                "Waiting for automatic action",
+                "The agent session is waiting while the action is processed."
                 if running_action else
-                "Não é possível confirmar o worker neste processo. Se parou, usa a retoma na intervenção.",
+                "Cannot confirm the worker in this process. If it has stopped, resume it from Remediation.",
             ),
             "awaiting_correction": (
-                "Correção manual necessária", "A investigação terminou; corrige o lote para iniciar nova tentativa.",
+                "Manual correction required", "Investigation is complete; correct the batch to start a new attempt.",
             ),
-            "unresolved": ("Por resolver", "Consulta o diagnóstico e o próximo passo na intervenção."),
-            "analysis_failed": ("Análise interrompida", "Consulta os erros e as opções de retoma."),
-            "resolved": ("Incidente resolvido", "O resultado foi confirmado pela verificação determinística."),
+            "unresolved": ("Unresolved", "Review the diagnosis and next steps in Remediation."),
+            "analysis_failed": ("Analysis interrupted", "Review the errors and resume options."),
+            "resolved": ("Incident resolved", "The result was confirmed by deterministic verification."),
         }
         title, detail = states[incident.status]
         live = running_action or group.latest.status == "running" or incident.status in {"investigating", "correcting"}
         return title, detail, live
     if group.latest.status == "running":
-        return "Execução em processamento", "A execução pode estar em curso ou ter sido interrompida.", True
+        return "Run in progress", "The run may be in progress or may have been interrupted.", True
     if group.latest.status == "succeeded":
-        return "Execução concluída", "O lote aprovado foi carregado e verificado.", False
+        return "Run completed", "The approved batch was loaded and verified.", False
     return (
-        "Execução bloqueada" if group.latest.status == "blocked" else "Execução falhou",
-        "Consulta os detalhes e os logs para identificar o problema.", False,
+        "Run blocked" if group.latest.status == "blocked" else "Run failed",
+        "Review the details and logs to identify the problem.", False,
     )
 
 
@@ -226,7 +229,7 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
         groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
         current = next((item for item in groups if item.primary.run_id == primary_id), None)
         if current is None:
-            st.warning("A execução já não está disponível. Atualiza a página.")
+            st.warning("This run is no longer available. Refresh the page.")
             return
         workflow = service.incidents.get_for_run(primary_id)
         current_actions = service.actions.list_actions(workflow.incident_id) if workflow else []
@@ -236,13 +239,13 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
             st.rerun()
 
         st.markdown(
-            '<div class="studio-monitor"><div class="studio-kicker">Acompanhar processo</div>'
+            '<div class="studio-monitor"><div class="studio-kicker">Run monitor</div>'
             f'<div class="studio-status">{html.escape(title)}</div>'
             f'<div class="studio-detail">{html.escape(detail)}</div></div>',
             unsafe_allow_html=True,
         )
-        st.caption(f"Estado consultado automaticamente a cada {refresh_interval} segundos.")
-        st.markdown("**Percurso da execução**")
+        st.caption(f"Status is refreshed automatically every {refresh_interval} seconds.")
+        st.markdown("**Run progress**")
         primary = RunTracker.from_events(service.runs.get_events(primary_id))
         render_pipeline_graph(
             primary, continuation_trackers(service, current),
@@ -263,7 +266,7 @@ def render_recent_activity(service: PipelineService, group: RunGroup) -> None:
         groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
         current = next((item for item in groups if item.primary.run_id == primary_id), None)
         if current is None:
-            st.warning("A execução já não está disponível.")
+            st.warning("This run is no longer available.")
             return
         sessions = [
             session for run_id in current.run_ids for session in service.incidents.list_sessions(run_id)
@@ -272,30 +275,30 @@ def render_recent_activity(service: PipelineService, group: RunGroup) -> None:
             (step for session in sessions for step in service.incidents.list_steps(session.session_id)),
             key=lambda step: step.timestamp, reverse=True,
         )
-        with st.expander("Atividade recente dos agentes", expanded=bool(steps)):
+        with st.expander("Recent agent activity", expanded=bool(steps)):
             if not steps:
-                st.caption("Ainda não há atividade de agentes nesta execução.")
+                st.caption("There is no agent activity for this run yet.")
             else:
-                roles = {"orchestrator": "Orquestrador", "investigation": "Investigation",
-                         "remediation": "Remediation", "verification": "Verificação"}
-                kinds = {"started": "iniciou", "completed": "concluiu", "tool": "usou uma tool",
-                         "action": "ação", "blocked": "bloqueado", "error": "erro"}
+                roles = {"orchestrator": "Orchestrator", "investigation": "Investigation",
+                         "remediation": "Remediation", "verification": "Verification"}
+                kinds = {"started": "started", "completed": "completed", "tool": "used a tool",
+                         "action": "action", "blocked": "blocked", "error": "error"}
                 for step in steps[:4]:
                     st.caption(
                         f"{step.timestamp.astimezone():%H:%M:%S} · "
                         f"{roles.get(step.agent, step.agent)} · {kinds.get(step.kind, step.kind)}"
                     )
                     st.text(_step_summary(step)[:300])
-                st.caption("Histórico completo nas secções abaixo.")
+                st.caption("See the sections below for the full history.")
 
         events = service.runs.get_events(current.latest.run_id)
         logs = [event for event in events if event.kind.value == "log"]
-        with st.expander("Logs recentes da tentativa atual"):
+        with st.expander("Recent logs for the current attempt"):
             if logs:
                 st.code("\n".join(format_log_line(event) for event in logs[-5:]), language=None)
             else:
-                st.caption("Ainda não há logs nesta tentativa.")
-            st.caption("Filtros, auditoria e exportação nas secções abaixo.")
+                st.caption("There are no logs for this attempt yet.")
+            st.caption("See the sections below for filters, audit details, and exports.")
 
     recent_activity()
 
@@ -308,7 +311,7 @@ def render_steps(tracker: RunTracker) -> None:
             if step.logs:
                 st.code("\n".join(format_log_line(event) for event in step.logs), language=None)
             else:
-                st.caption("Sem registos nesta etapa.")
+                st.caption("No records for this step.")
 
 
 def render_live(
@@ -332,14 +335,14 @@ def render_live(
             continuations = continuation_trackers(service, group)
     with placeholder.container():
         if completed:
-            st.markdown(f"### Execução terminada — {scenario_id}")
+            st.markdown(f"### Run complete — {scenario_id}")
         else:
-            st.subheader(f"🟡 Em execução — {scenario_id}")
+            st.subheader(f"🟡 Running — {scenario_id}")
         current = tracker.current_step
         if completed:
-            st.caption("O percurso e os logs ficam disponíveis até fechares esta janela.")
+            st.caption("Progress and logs remain available until you close this dialog.")
         else:
-            st.caption(f"Etapa atual: **{current.label}**" if current else "A concluir a execução…")
+            st.caption(f"Current step: **{current.label}**" if current else "Finishing the run…")
         if show_graph:
             render_pipeline_graph(
                 primary, continuations,
@@ -352,13 +355,13 @@ def render_live(
 
 
 def _local_time(summary: RunSummary) -> str:
-    return f"{summary.started_at.astimezone():%d/%m %H:%M:%S}"
+    return summary.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def render_history(groups: list[RunGroup]) -> None:
-    st.markdown("#### Execuções")
+    st.markdown("#### Runs")
     if not groups:
-        st.info("Ainda não há execuções. Escolhe um cenário e clica em **Executar pipeline**.")
+        st.info("There are no runs yet. Choose a scenario and click **Run pipeline**.")
         return
     statuses = [group.status for group in groups]
     st.caption("  ·  ".join(
@@ -376,14 +379,18 @@ def render_history(groups: list[RunGroup]) -> None:
     if st.session_state.get(SELECTED_KEY) not in by_id:
         st.session_state.pop(SELECTED_KEY, None)
     st.radio(
-        "Execução selecionada",
+        "Selected run",
         options=list(by_id),
         key=SELECTED_KEY,
         label_visibility="collapsed",
         format_func=lambda run_id: (
             f"{_HISTORY_BADGES[by_id[run_id].status]} · "
             f"{by_id[run_id].primary.scenario_id} · {_local_time(by_id[run_id].primary)}"
-            + (f" · +{len(by_id[run_id].secondary)} automática(s)" if by_id[run_id].secondary else "")
+            + (
+                f" · +{len(by_id[run_id].secondary)} automatic attempt"
+                f"{'s' if len(by_id[run_id].secondary) != 1 else ''}"
+                if by_id[run_id].secondary else ""
+            )
         ),
     )
 
@@ -398,30 +405,30 @@ def render_run(
     tracker = RunTracker.from_events(result.events)
 
     if continuations and current is not None and current.status == "running":
-        status_label = "🟡 Remediação automática em curso"
+        status_label = "🟡 Automatic remediation in progress"
     elif continuations and current is not None and current.status == "succeeded":
-        status_label = "✅ Concluída após remediação"
+        status_label = "✅ Completed after remediation"
     elif continuations and current is not None:
-        status_label = f"{_HISTORY_BADGES[current.status]} após remediação automática"
+        status_label = f"{_HISTORY_BADGES[current.status]} after automatic remediation"
     else:
         status_label = _HISTORY_BADGES[current.status if current else summary.status]
     st.subheader(f"{status_label} — {result.scenario_id}")
     st.caption(
-        f"Tentativa inicial `{result.run_id}` · pipeline `{result.pipeline_id}` "
-        f"(versão `{summary.pipeline_version}`) · iniciada {_local_time(summary)} · "
-        f"qualidade inicial `{result.quality_status.value}`"
+        f"Main run `{result.run_id}` · pipeline `{result.pipeline_id}` "
+        f"(version `{summary.pipeline_version}`) · started {_local_time(summary)} · "
+        f"initial quality `{result.quality_status.value}`"
     )
     if continuations:
         st.caption(
-            f"Tentativa inicial: {_HISTORY_BADGES[summary.status]} · "
-            f"resultado mais recente: {_HISTORY_BADGES[current.status if current else summary.status]} · "
-            f"{len(continuations)} tentativa(s) automática(s)."
+            f"Main run: {_HISTORY_BADGES[summary.status]} · "
+            f"latest result: {_HISTORY_BADGES[current.status if current else summary.status]} · "
+            f"{len(continuations)} automatic attempt{'s' if len(continuations) != 1 else ''}."
         )
         if current is not None:
-            st.caption(f"Qualidade após remediação: `{current.quality_status.value}`.")
+            st.caption(f"Quality after remediation: `{current.quality_status.value}`.")
         if show_graph:
             render_pipeline_graph(tracker, continuations, incident_status=incident_status)
-        with st.expander("Métricas e resultado da execução principal"):
+        with st.expander("Metrics and main run result"):
             render_result_details(result)
     else:
         render_result_details(result, graph=tracker if show_graph else None)
@@ -430,31 +437,31 @@ def render_run(
 def render_result_details(result: PipelineRun, *, graph: RunTracker | None = None) -> None:
     metrics = run_metrics(result)
     cards = [*st.columns(3), *st.columns(3)]
-    cards[0].metric("Registos recebidos", metrics.records_received)
-    cards[1].metric("Registos carregados", metrics.records_loaded)
-    cards[2].metric("Duração", format_duration(metrics.duration_seconds) or "0 ms")
-    cards[3].metric("Regras falhadas", metrics.rules_failed)
-    cards[4].metric("Linhas afetadas", metrics.rows_affected)
-    cards[5].metric("Atraso (min)", metrics.delay_minutes)
+    cards[0].metric("Records received", metrics.records_received)
+    cards[1].metric("Records loaded", metrics.records_loaded)
+    cards[2].metric("Duration", format_duration(metrics.duration_seconds) or "0 ms")
+    cards[3].metric("Failed rules", metrics.rules_failed)
+    cards[4].metric("Rows affected", metrics.rows_affected)
+    cards[5].metric("Delay (min)", metrics.delay_minutes)
 
     if graph is not None:
         render_pipeline_graph(graph)
     if result.incident is not None:
-        st.warning(f"Incidente detetado nesta tentativa: `{result.incident.kind}` — {result.incident.summary}")
+        st.warning(f"Incident detected in this attempt: `{result.incident.kind}` — {result.incident.summary}")
     for error in result.errors:
         st.error(error)
 
     if result.findings:
-        st.markdown("#### Regras que falharam")
+        st.markdown("#### Failed rules")
         st.dataframe(
             [
                 {
-                    "Regra": finding.rule_id,
-                    "Nome": finding.rule_name,
-                    "Severidade": finding.severity.value,
-                    "Linhas afetadas": finding.affected_rows,
-                    "Índices": ", ".join(map(str, finding.row_indexes)),
-                    "Mensagem": finding.message,
+                    "Rule": finding.rule_id,
+                    "Name": finding.rule_name,
+                    "Severity": finding.severity.value,
+                    "Affected rows": finding.affected_rows,
+                    "Indexes": ", ".join(map(str, finding.row_indexes)),
+                    "Message": finding.message,
                 }
                 for finding in result.findings
             ],
@@ -464,17 +471,17 @@ def render_result_details(result: PipelineRun, *, graph: RunTracker | None = Non
 
 def render_data(result: PipelineRun) -> None:
     selected = st.selectbox(
-        "Vista dos dados", ["Recebidos", "Transformados", "Carregados"], key=f"data_view_{result.run_id}",
+        "Data view", ["Received", "Transformed", "Loaded"], key=f"data_view_{result.run_id}",
     )
     records = {
-        "Recebidos": result.input_records, "Transformados": result.records, "Carregados": result.output_records,
+        "Received": result.input_records, "Transformed": result.records, "Loaded": result.output_records,
     }[selected]
     if records:
         st.dataframe(records, hide_index=True, width="stretch")
     else:
-        st.info("Não existem registos nesta vista.")
+        st.info("There are no records in this view.")
     st.download_button(
-        "Descarregar execução (JSON)", result.model_dump_json(indent=2),
+        "Download run (JSON)", result.model_dump_json(indent=2),
         file_name=f"run-{result.run_id}.json", mime="application/json",
         key=f"download_run_{result.run_id}",
     )

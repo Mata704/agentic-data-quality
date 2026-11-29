@@ -25,9 +25,9 @@ class RuleChangeRepository:
         identity_attested: bool,
     ) -> int:
         if not reason.strip() or not requested_by.strip():
-            raise ValueError("Indica quem pede a alteração e o respetivo motivo.")
+            raise ValueError("Enter the requester and the reason for the change.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para pedir a alteração.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before requesting the change.")
         if pipeline.pipeline_id != self._incident_pipeline(incident_id):
             raise PolicyDenied("The proposed rule does not belong to this incident's pipeline.")
         rule = self._rule(pipeline, rule_id)
@@ -55,9 +55,9 @@ class RuleChangeRepository:
         self, approval_id: int, *, pipeline: PipelineDefinition, decided_by: str, identity_attested: bool,
     ) -> PipelineRuleApproval:
         if not decided_by.strip():
-            raise ValueError("Indica quem aprova a alteração.")
+            raise ValueError("Enter who is approving the change.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para aprovar a alteração.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before approving the change.")
         with self.database.transaction() as connection:
             approval = connection.execute(
                 "SELECT * FROM pipeline_rule_approvals WHERE approval_id = ?", (approval_id,),
@@ -96,9 +96,9 @@ class RuleChangeRepository:
 
     def reject(self, approval_id: int, *, decided_by: str, identity_attested: bool) -> None:
         if not decided_by.strip():
-            raise ValueError("Indica quem rejeita o pedido.")
+            raise ValueError("Enter who is rejecting the request.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para rejeitar o pedido.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before rejecting the request.")
         with self.database.transaction() as connection:
             row = connection.execute(
                 "SELECT requested_by, status FROM pipeline_rule_approvals WHERE approval_id = ?",

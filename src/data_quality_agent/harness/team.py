@@ -536,9 +536,9 @@ class AgentTeam:
             raise ValueError(f"Unknown run '{self.run_id}'.")
         if recovery_verified(self.runs.get_run(self.run_id)):
             outcome = OrchestrationResult(
-                status="resolved", summary="Qualidade e entrega verificadas por código.",
-                probable_cause="Consultar o histórico do incidente para a causa investigada.",
-                evidence_refs=[f"run:{self.run_id}"], next_step="Nenhuma correção adicional necessária.",
+                status="resolved", summary="Quality and delivery verified by code.",
+                probable_cause="See the incident history for the investigated cause.",
+                evidence_refs=[f"run:{self.run_id}"], next_step="No further correction is needed.",
             )
             self.on_step("orchestrator", "completed", outcome.model_dump_json())
             return outcome
@@ -597,7 +597,7 @@ class AgentTeam:
                if resume_context else "")
             + "Investigate and recommend or take the next safe step. Recovery is verified by code."
         )
-        self.on_step("orchestrator", "started", "A coordenar a investigação.")
+        self.on_step("orchestrator", "started", "Coordinating the investigation.")
         try:
             result = await agent.run(
                 prompt, usage=self.usage, usage_limits=LIMITS, timeout=INVESTIGATION_TIMEOUT_SECONDS,

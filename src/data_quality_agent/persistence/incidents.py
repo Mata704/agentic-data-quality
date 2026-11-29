@@ -60,7 +60,7 @@ class IncidentRepository:
                 (_now(), incident.incident_id, incident.latest_run_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("O incidente mudou, está em processamento ou já foi resolvido. Atualiza a página.")
+                raise ValueError("The incident changed, is being processed, or is already resolved. Refresh the page.")
 
     def add_attempt(self, incident_id: str, run_id: str, reason: str) -> None:
         with self.database.transaction() as connection:
@@ -73,12 +73,13 @@ class IncidentRepository:
             )
 
     def find_action_attempt(self, incident_id: str, action: str, requested_by: str) -> str | None:
-        reason = f"Ação automática '{action}' pedida pelo agente {requested_by}."
+        reason = f"Automatic action '{action}' requested by agent {requested_by}."
+        legacy_reason = f"Ação automática '{action}' pedida pelo agente {requested_by}."
         with self.database.transaction() as connection:
             row = connection.execute(
                 "SELECT run_id FROM incident_attempts "
-                "WHERE incident_id = ? AND correction_reason = ? ORDER BY rowid DESC LIMIT 1",
-                (incident_id, reason),
+                "WHERE incident_id = ? AND correction_reason IN (?, ?) ORDER BY rowid DESC LIMIT 1",
+                (incident_id, reason, legacy_reason),
             ).fetchone()
         return row["run_id"] if row else None
 
@@ -90,7 +91,7 @@ class IncidentRepository:
                 (status, _now(), incident_id, run_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("A tentativa já não é a mais recente deste incidente.")
+                raise ValueError("This attempt is no longer the incident's latest attempt.")
 
     def release_correction(self, incident_id: str) -> None:
         with self.database.transaction() as connection:
@@ -107,7 +108,7 @@ class IncidentRepository:
                 (_now(), run_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("Este incidente já está em processamento ou a tentativa mudou.")
+                raise ValueError("This incident is already being processed or the attempt changed.")
             connection.execute(
                 "INSERT INTO agent_sessions (session_id, run_id, status, started_at, active_since, selected_model) "
                 "VALUES (?, ?, 'running', ?, ?, ?)",
@@ -120,7 +121,7 @@ class IncidentRepository:
                 "SELECT selected_model FROM agent_sessions WHERE session_id = ?", (session_id,),
             ).fetchone()
         if row is None:
-            raise ValueError("A investigação não foi encontrada.")
+            raise ValueError("The investigation was not found.")
         return row["selected_model"]
 
     def session_outcome(self, session_id: str) -> OrchestrationResult | None:
@@ -129,7 +130,7 @@ class IncidentRepository:
                 "SELECT outcome_json FROM agent_sessions WHERE session_id = ?", (session_id,),
             ).fetchone()
         if row is None:
-            raise ValueError("A investigação não foi encontrada.")
+            raise ValueError("The investigation was not found.")
         return (
             OrchestrationResult.model_validate_json(row["outcome_json"])
             if row["outcome_json"] else None
@@ -145,7 +146,7 @@ class IncidentRepository:
                 "SELECT selected_model FROM agent_sessions WHERE session_id = ?", (session_id,),
             ).fetchone()
             if row is None or row["selected_model"] != selected_model:
-                raise ValueError("A investigação já foi associada a outro modelo. Atualiza a página.")
+                raise ValueError("The investigation is already linked to another model. Refresh the page.")
 
     def append_step(self, session_id: str, agent: str, kind: str, message: str) -> None:
         with self.database.transaction() as connection:
@@ -162,13 +163,13 @@ class IncidentRepository:
                 (_now(), incident_id, run_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("O incidente mudou antes de aguardar a ação.")
+                raise ValueError("The incident changed before waiting for the action.")
             cursor = connection.execute(
                 "UPDATE agent_sessions SET status = 'waiting', outcome_json = ? "
                 "WHERE session_id = ? AND status = 'running'", (outcome.model_dump_json(), session_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("A sessão não está ativa.")
+                raise ValueError("The session is not active.")
 
     def resume_session(self, session_id: str, incident_id: str, run_id: str) -> None:
         with self.database.transaction() as connection:
@@ -179,13 +180,13 @@ class IncidentRepository:
                 (_now(), incident_id, run_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("O incidente não está disponível para retoma.")
+                raise ValueError("The incident is not available to resume.")
             cursor = connection.execute(
                 "UPDATE agent_sessions SET status = 'running', outcome_json = NULL, active_since = ? "
                 "WHERE session_id = ? AND status = 'waiting'", (_now(), session_id),
             )
             if cursor.rowcount != 1:
-                raise ValueError("A sessão não está à espera de uma ação.")
+                raise ValueError("The session is not waiting for an action.")
 
     def waiting_session_for_result(self, incident_id: str, run_id: str) -> str | None:
         with self.database.transaction() as connection:

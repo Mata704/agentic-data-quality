@@ -132,6 +132,23 @@ def test_existing_incidents_get_a_stable_workflow_when_migrated(tmp_path: Path) 
     assert incident.status == "awaiting_correction"
 
 
+@pytest.mark.parametrize("reason", [
+    "Automatic action 'retry_ingestion' requested by agent remediation.",
+    "Ação automática 'retry_ingestion' pedida pelo agente remediation.",
+])
+def test_action_attempt_lookup_preserves_legacy_history(
+    service: PipelineService, reason: str,
+) -> None:
+    original = service.run(SCENARIOS_DIR / "source_unavailable.json")
+    payload = (DATASETS_DIR / "orders.json").read_text(encoding="utf-8")
+    corrected = service.correct(original.run_id, payload, reason)
+
+    restarted = PipelineService(service.database.path)
+    assert restarted.incidents.find_action_attempt(
+        original.run_id, "retry_ingestion", "remediation",
+    ) == corrected.run_id
+
+
 def test_clean_clears_all_workspace_data_but_preserves_sources_and_schema(service: PipelineService) -> None:
     original = service.run(SCENARIOS_DIR / "few_invalid_records.json")
     service.incidents.start_session("clean-test", original.run_id)

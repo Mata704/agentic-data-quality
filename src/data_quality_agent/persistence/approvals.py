@@ -26,9 +26,9 @@ class ApprovalRepository:
         reason: str, requested_by: str, identity_attested: bool,
     ) -> int:
         if not reason.strip() or not requested_by.strip():
-            raise ValueError("Indica quem pede a decisão e o respetivo motivo.")
+            raise ValueError("Enter the requester and the reason for the decision.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para criar o pedido.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before creating the request.")
         try:
             with self.database.transaction() as connection:
                 record = connection.execute(
@@ -54,9 +54,9 @@ class ApprovalRepository:
         self, approval_id: int, *, decided_by: str, identity_attested: bool,
     ) -> FailedRecordApproval:
         if not decided_by.strip():
-            raise ValueError("Indica quem aprova a decisão.")
+            raise ValueError("Enter who is approving the decision.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para aprovar o pedido.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before approving the request.")
         with self.database.transaction() as connection:
             approval = connection.execute(
                 "SELECT * FROM failed_record_approvals WHERE approval_id = ?", (approval_id,),
@@ -94,9 +94,9 @@ class ApprovalRepository:
 
     def reject(self, approval_id: int, *, decided_by: str, identity_attested: bool) -> None:
         if not decided_by.strip():
-            raise ValueError("Indica quem rejeita o pedido.")
+            raise ValueError("Enter who is rejecting the request.")
         if identity_attested is not True:
-            raise PolicyDenied("Confirma na interface que estás autenticado para rejeitar o pedido.")
+            raise PolicyDenied("Confirm the identity attestation in the interface before rejecting the request.")
         with self.database.transaction() as connection:
             row = connection.execute(
                 "SELECT requested_by, status FROM failed_record_approvals WHERE approval_id = ?",

@@ -27,12 +27,12 @@ class StepState(str, Enum):
 
 
 STEP_LABELS = {
-    StageName.INGESTION: "Ingestão",
-    StageName.TRANSFORMATION: "Transformação",
-    StageName.DATA_QUALITY: "Data Quality determinístico",
-    StageName.AGENT_INTERVENTION: "Intervenção dos agentes",
-    StageName.REVALIDATION: "Revalidação",
-    StageName.DELIVERY: "Carregamento em SQLite",
+    StageName.INGESTION: "Ingestion",
+    StageName.TRANSFORMATION: "Transformation",
+    StageName.DATA_QUALITY: "Deterministic data quality",
+    StageName.AGENT_INTERVENTION: "Agent intervention",
+    StageName.REVALIDATION: "Revalidation",
+    StageName.DELIVERY: "Load into SQLite",
 }
 
 STEP_ICONS = {
@@ -45,18 +45,18 @@ STEP_ICONS = {
 }
 
 STEP_STATE_LABELS = {
-    StepState.QUEUED: "Em fila",
-    StepState.RUNNING: "Em execução",
-    StepState.SUCCEEDED: "Concluída",
-    StepState.FAILED: "Falhou",
-    StepState.SKIPPED: "Ignorada",
-    StepState.WAITING: "A aguardar",
+    StepState.QUEUED: "Queued",
+    StepState.RUNNING: "Running",
+    StepState.SUCCEEDED: "Completed",
+    StepState.FAILED: "Failed",
+    StepState.SKIPPED: "Skipped",
+    StepState.WAITING: "Waiting",
 }
 
 RUN_BADGES = {
-    PipelineStatus.SUCCEEDED: "✅ Concluída",
-    PipelineStatus.BLOCKED: "⛔ Bloqueada",
-    PipelineStatus.FAILED: "❌ Falhou",
+    PipelineStatus.SUCCEEDED: "✅ Completed",
+    PipelineStatus.BLOCKED: "⛔ Blocked",
+    PipelineStatus.FAILED: "❌ Failed",
 }
 
 _FINISHED_STATES = {
@@ -162,9 +162,9 @@ def group_runs(summaries: list[RunSummary], actions: list[IncidentAction]) -> li
         if child is None or child not in by_id:
             continue
         if action.source_run_id not in by_id:
-            raise ValueError("Uma tentativa automática não tem a execução de origem.")
+            raise ValueError("An automatic attempt has no source run.")
         if child in parents and parents[child] != action.source_run_id:
-            raise ValueError("Uma tentativa automática tem mais de uma execução de origem.")
+            raise ValueError("An automatic attempt has more than one source run.")
         parents[child] = action.source_run_id
     grouped: dict[str, list[RunSummary]] = {}
     for summary in summaries:
@@ -172,7 +172,7 @@ def group_runs(summaries: list[RunSummary], actions: list[IncidentAction]) -> li
         visited: set[str] = set()
         while root in parents:
             if root in visited:
-                raise ValueError("As tentativas automáticas contêm uma ligação circular.")
+                raise ValueError("Automatic attempts contain a circular link.")
             visited.add(root)
             root = parents[root]
         grouped.setdefault(root, []).append(summary)
@@ -213,7 +213,7 @@ def run_metrics(result: PipelineRun) -> RunMetrics:
 
 def format_log_line(event: PipelineEvent) -> str:
     time = event.timestamp.astimezone().strftime("%H:%M:%S.%f")[:-3]
-    marker = "[simulador] " if event.simulation_only else ""
+    marker = "[simulator] " if event.simulation_only else ""
     return f"{time}  {event.level.value.upper():<7}  {marker}{event.message}"
 
 

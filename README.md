@@ -1,97 +1,107 @@
-# Sistema local de Data Quality baseado em agentes
+# Local Agent-Based Data Quality System
 
-Projeto independente com um simulador local de **ingestão de dados**:
-recebe um lote JSON, transforma os registos, executa um bloco de Data Quality
-determinístico e só carrega dados aprovados num destino SQLite.
-Os agentes intervêm no ponto de decisão da pipeline, não apenas numa conversa
-depois de a execução terminar.
+An independent project with a local **data ingestion** simulator. It accepts a
+JSON batch, transforms the records, runs deterministic data quality checks, and
+loads only approved data into a SQLite destination. Agents intervene at the
+pipeline decision point, rather than merely discussing the run after it ends.
 
-## Estado e limites
+## Status and limitations
 
-O simulador, persistência, agentes, tools locais/MCP, memória, aprovações locais,
-interface e avaliação estruturada de agentes e modelos estão implementados. A avaliação
-estruturada não verifica a semântica completa do texto livre, e a retoma não
-restaura todo o estado volátil da equipa. Consulte o [registo de progresso](progresso.md)
-para o estado por marco e a [proposta de arquitetura](proposta-arquitetura.md)
-para distinguir o desenho-alvo do que existe hoje.
+The simulator, persistence, agents, local/MCP tools, memory, local approvals,
+UI, and structured evaluation of agents and models are implemented. Structured
+evaluation does not assess the full semantics of free-form text, and resuming
+does not restore all volatile team state. See the [progress log](progresso.md)
+for milestone status and the [architecture proposal](proposta-arquitetura.md)
+to distinguish the target design from the current implementation.
 
-Este é um projeto académico local, com dados sintéticos. Os nomes de
-solicitante/aprovador e a checkbox são autorrelatados: **não autenticam
-identidades nem constituem controlo de acesso**. Não ligar a ações, dados ou
-utilizadores de produção.
+This is a local academic project using synthetic data. Requester/approver names
+and the checkbox are self-reported: **they do not authenticate identities or
+provide access control**. Do not connect this project to production actions,
+data, or users.
 
-## Configuração
+## Setup
 
-O projeto é autónomo: esta pasta pode ser a raiz de um repositório próprio.
-Precisas de Python 3.10 ou superior, de [uv](https://docs.astral.sh/uv/getting-started/installation/)
-e, para investigar incidentes ou avaliar agentes, de uma chave da API OpenAI.
-Executa os comandos seguintes a partir desta pasta.
+This project is self-contained and this directory can be the root of its own
+repository. You need Python 3.10 or later and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). An OpenAI API key
+is needed to investigate incidents or evaluate agents. Run the following
+commands from this directory.
 
-1. Instala as dependências do projeto:
+1. Install the project dependencies:
 
 ```powershell
 uv sync --locked --extra dev
 ```
 
-2. Cria o ficheiro local de configuração a partir do exemplo:
+2. Create the local configuration file from the example:
 
 ```powershell
 Copy-Item .env_example .env
 ```
 
-Em macOS/Linux, usa `cp .env_example .env`. Abre `.env` e preenche
-`OPENAI_API_KEY` com a tua chave. Não coloques a chave em `.env_example` nem
-publiques `.env`. O nome do modelo é escolhido na interface ou no comando,
-não no ficheiro de ambiente.
+On macOS/Linux, use `cp .env_example .env`.
+Open `.env` and set `OPENAI_API_KEY` to your key. Do not put the key in
+`.env_example` or commit `.env`. Choose the model in the UI or on the command
+line, not in the environment file.
 
-3. Inicia a interface ou testa a simulação sem chamar modelos:
+3. Start the UI, or use the simulator CLI as an alternative:
 
 ```powershell
 uv run --locked data-quality-ui
 uv run --locked data-quality-sim
 ```
 
-### Copiar para outro repositório
+`data-quality-ui` starts the application UI. `data-quality-sim` is an
+alternative CLI for running simulations; it is not a backend service required
+by the UI.
 
-- Copia os ficheiros do projeto, incluindo os ficheiros ocultos `.gitignore`,
-  `.env_example` e `.streamlit/config.toml`. Mantém também
-  `src/data_quality_agent/mcp/data/orders_platform.sqlite3`: é o exemplo
-  sintético da origem MCP necessário ao funcionamento.
-- Não copies `.env`, `.venv`, `runs`, `dist` ou as pastas de cache. Estes
-  ficheiros são locais ou gerados; instala novamente as dependências e cria
-  um novo `.env` no destino.
-- Antes de publicar, confirma com `git status --short` que não estás a incluir
-  credenciais ou dados locais. O `.gitignore` do projeto protege estes ficheiros,
-  mas não remove segredos já adicionados ao histórico de Git.
+The control database is created and migrated automatically. The warehouse
+database is created on the first approved load. The bundled MCP source database
+at `src/data_quality_agent/mcp/data/orders_platform.sqlite3` must be retained;
+it contains the synthetic source platform data required by the project.
+Run history and memory start empty.
 
-O projeto tem um `pyproject.toml` e `uv.lock` próprios e não depende dos outros
-pacotes deste repositório.
+### Copying the project into another repository
 
-## Organização do código
+- Copy the project files, including hidden files `.gitignore`, `.env_example`,
+  and `.streamlit/config.toml`. Keep
+  `src/data_quality_agent/mcp/data/orders_platform.sqlite3`; it is the bundled
+  synthetic MCP source database required by the application.
+- Do not copy `.env`, `.venv`, `runs`, `dist`, or cache directories. These are
+  local or generated files. Reinstall dependencies and create a new `.env` in
+  the destination.
+- Before publishing, use `git status --short` to check that you are not
+  including credentials or local data. The project's `.gitignore` protects
+  these files, but cannot remove secrets already added to Git history.
 
-- `simulator/engine.py` coordena a execução; `input_data.py` trata os lotes
-  e as falhas simuladas, e `events.py` regista o progresso das etapas.
-- `persistence/repository.py` gere o histórico das execuções;
-  `persistence/audit.py` gere a auditoria de tools e `models.py` os modelos
-  devolvidos pelos repositórios.
-- `tools/` contém as tools locais, o cliente MCP e o gateway; `mcp/` contém
-  o servidor e a plataforma de origem simulada.
-- `harness/` é o **harness dos agentes**, organizado como nos exercícios do
-  curso (`starter/harness.py`): um ficheiro por agente com as instruções
-  (`INSTRUCTIONS`), as tools (`TOOLS`) e as verificações do output em código.
-  `specialists.py` tem o formato do relatório comum, `hooks.py` os hooks antes e
-  depois de cada tool, `policies.py` quando uma ação automática pode correr,
-  `model.py` o modelo e os limites, e `team.py` apenas liga as peças.
-- `tools/actions.py` expõe as duas ações automáticas e
-  `persistence/actions.py` guarda as ações e os registos em quarentena.
-- `persistence/incidents.py` associa tentativas ao mesmo incidente e guarda
-  as investigações dos agentes.
-- `evaluation/` contém casos de aceitação versionados e um executor que verifica
-  estados da pipeline, achados de qualidade e trajetórias dos agentes.
-- `ui/app.py` liga a interface ao serviço; `ui/components.py` apresenta os
-  resultados e `ui/view_model.py` prepara os estados e métricas.
+The project has its own `pyproject.toml` and `uv.lock` and does not depend on
+the other packages in this repository.
 
-## Executar o simulador
+## Code layout
+
+- `simulator/engine.py` coordinates runs; `input_data.py` handles batches and
+  simulated failures, and `events.py` records stage progress.
+- `persistence/repository.py` manages run history; `persistence/audit.py`
+  manages tool auditing, and `models.py` defines the models returned by
+  repositories.
+- `tools/` contains local tools, the MCP client, and the gateway; `mcp/`
+  contains the server and simulated source platform.
+- `harness/` is the **agent harness**, organized like the course exercises
+  (`starter/harness.py`): one file per agent with instructions (`INSTRUCTIONS`),
+  tools (`TOOLS`), and code-based output checks. `specialists.py` defines the
+  shared report format, `hooks.py` the before/after-tool hooks, `policies.py`
+  when an automatic action may run, `model.py` the model and limits, and
+  `team.py` only wires the components together.
+- `tools/actions.py` exposes the two automatic actions, while
+  `persistence/actions.py` stores actions and quarantined records.
+- `persistence/incidents.py` associates attempts with the same incident and
+  stores agent investigations.
+- `evaluation/` contains versioned acceptance cases and a runner that checks
+  pipeline states, quality findings, and agent trajectories.
+- `ui/app.py` connects the UI to the service; `ui/components.py` displays
+  results, and `ui/view_model.py` prepares states and metrics.
+
+## Run the simulator
 
 ```powershell
 uv run --locked data-quality-sim
@@ -99,556 +109,549 @@ uv run --locked data-quality-sim --scenario .\src\data_quality_agent\simulator\s
 uv run --locked data-quality-sim --scenario .\src\data_quality_agent\simulator\scenarios\source_unavailable.json
 ```
 
-Sem `--input`, o simulador usa os dados sintéticos incluídos no pacote.
-Para receber um ficheiro JSON local e escolher onde gravar:
+Without `--input`, the simulator uses the synthetic data bundled with the
+package. To provide a local JSON file and choose where to write the databases:
 
 ```powershell
 uv run --locked data-quality-sim --input .\src\data_quality_agent\simulator\datasets\orders.json --database .\runs\pipelines.sqlite3 --warehouse .\runs\warehouse.sqlite3
 ```
 
-`--database` é a base de controlo (histórico) e `--warehouse` o destino dos
-dados aprovados; sem `--warehouse`, o destino fica ao lado da base de controlo.
+`--database` selects the control database (run history), and `--warehouse`
+selects the destination for approved data. Without `--warehouse`, the
+destination is placed next to the control database.
 
-O ficheiro de entrada deve ser uma lista JSON de objetos com as colunas
-`order_id`, `customer_id`, `amount` e `status`. A pipeline de demonstração
-recebe cerca de 40 encomendas por dia e exige pelo menos 30 registos, valores
-permitidos e clientes de referência
-definidos na sua
-[configuração de regras](src/data_quality_agent/simulator/definitions/orders_daily.json).
-Usa apenas dados fictícios nesta fase.
+The input file must be a JSON list of objects with the columns `order_id`,
+`customer_id`, `amount`, and `status`. The demonstration pipeline receives
+about 40 orders per day and requires at least 30 records, allowed values, and
+reference customers as defined in its
+[rule configuration](src/data_quality_agent/simulator/definitions/orders_daily.json).
+Use only synthetic data at this stage.
 
-## Etapas da pipeline
+## Pipeline stages
 
-1. **Ingestão:** ler o lote JSON e aplicar as falhas do cenário.
-2. **Transformação:** remover espaços exteriores e normalizar `status` para
-   minúsculas, preservando a entrada original no resultado.
-3. **Data Quality:** executar regras explícitas de schema, nulos, duplicados,
-   intervalos, valores permitidos, referências, volume e atraso (ver
-   "Regras de qualidade" abaixo).
-4. **Intervenção dos agentes:** se houver problemas, bloquear a entrega e
-   emitir um incidente. Com agentes ativados, o serviço investiga o contexto
-   persistido; sem agentes, aguarda uma investigação ou um lote corrigido.
-5. **Revalidação:** depois de uma correção ou ação autorizada, a nova tentativa
-   volta a executar o mesmo bloco determinístico de qualidade.
-6. **Carregamento:** apenas se o Data Quality passar, gravar na tabela
-   `pipeline_output` do destino (`runs\warehouse.sqlite3`) e reler os registos
-   para confirmar o efeito.
+1. **Ingestion:** read the JSON batch and apply the scenario's simulated
+   failures.
+2. **Transformation:** trim surrounding whitespace and normalize `status` to
+   lowercase, preserving the original input in the result.
+3. **Data Quality:** run explicit checks for schema, nulls, duplicates, ranges,
+   allowed values, references, volume, and delay (see "Quality rules" below).
+4. **Agent intervention:** if problems are found, block delivery and create an
+   incident. When agents are enabled, the service investigates the persisted
+   context; otherwise, it waits for an investigation or a corrected batch.
+5. **Revalidation:** after a correction or authorized action, the new attempt
+   runs the same deterministic quality checks again.
+6. **Load:** only after Data Quality passes, write to the destination's
+   `pipeline_output` table (`runs\warehouse.sqlite3`) and read the records back
+   to confirm the effect.
 
-O destino predefinido é `runs\warehouse.sqlite3`, relativo à pasta de execução.
-Cada execução tem um `run_id` próprio e os lotes anteriores são preservados.
-Os dados e achados são reproduzíveis com as mesmas entradas, regras e cenário;
-o identificador de execução é sempre novo. A seed altera apenas a ordenação
-dos dados internos de demonstração; ficheiros recebidos mantêm a sua ordem.
+The default destination is `runs\warehouse.sqlite3`, relative to the working
+directory. Each run has its own `run_id`, and previous batches are preserved.
+The data and findings are reproducible with the same inputs, rules, and
+scenario, but each run receives a new ID. The seed affects only the ordering
+of bundled demonstration data; input files retain their order.
 
-### Regras de qualidade
+### Quality rules
 
-As regras são nossas e locais; não vêm do MCP. A plataforma da origem tem o
-**contrato** do dataset (o que a origem promete enviar); as regras são o que a
-nossa pipeline exige, e as duas coisas podem divergir.
+The rules are local to this project; they do not come from MCP. The source platform has the
+dataset **contract** (what the source promises to send); the rules express what
+our pipeline requires, and the two may differ.
 
-- **Regras gerais**
+- **General rules**
   ([rules/general.json](src/data_quality_agent/simulator/rules/general.json)):
-  aplicam-se a todas as pipelines e verificam o lote inteiro:
-  `expected-schema`, `minimum-volume` (mínimo 1) e `freshness` (120 min).
-- **Ajustes por pipeline:** a pipeline pode mudar o limite ou a severidade de
-  uma regra geral, ou desativá-la (`"enabled": false`), sempre com `reason`.
-  A `orders_daily` exige pelo menos 4 registos e atraso máximo de 60 min.
-- **Regras próprias:** as regras de campos (nulos, duplicados, intervalos,
-  valores permitidos e referências) dependem das colunas de cada pipeline e
-  ficam só na sua definição.
+  apply to every pipeline and check the whole batch: `expected-schema`,
+  `minimum-volume` (minimum 1), and `freshness` (120 min).
+- **Pipeline-specific overrides:** a pipeline can change a general rule's
+  threshold or severity, or disable it (`"enabled": false`), always with a
+  `reason`. `orders_daily` requires at least 4 records and a maximum delay of
+  60 min.
+- **Pipeline-specific rules:** field-level checks (nulls, duplicates, ranges,
+  allowed values, and references) depend on each pipeline's columns and appear
+  only in its definition.
 
-Ao carregar a pipeline, as regras gerais (já ajustadas) e as próprias são
-juntas numa só lista; cada regra indica a origem (`general` ou `pipeline`) e
-o motivo do ajuste. É essa lista que fica guardada com cada execução e que
-`list_quality_rules` devolve. Ajustes a regras inexistentes, limites que não
-pertencem à regra ou regras próprias com o id de uma regra geral dão erro.
+When a pipeline is loaded, its adjusted general rules and its own rules are
+combined into one list. Each rule records its source (`general` or `pipeline`)
+and the reason for any override. This list is stored with each run and returned
+by `list_quality_rules`. Overrides for nonexistent rules, thresholds that do
+not apply to a rule, or pipeline-specific rules using a general-rule ID produce
+an error.
 
-### Resultado e falhas
+### Results and failures
 
-- `pipeline_status`: `succeeded` apenas após carregamento confirmado,
-  `blocked` quando falha a qualidade, ou `failed` para falhas de execução.
-- `quality_status`: `pass`, `fail` ou `not_run`.
-- `stages`: estado de cada etapa, incluindo a intervenção dos agentes.
-- `input_records`: lote recebido, incluindo falhas simuladas.
-- `records`: lote após transformação, com as evidências dos problemas.
-- `output_records`: registos efetivamente carregados e verificados.
-- `incident`: retrato do incidente detetado nessa tentativa.
-- `events`: eventos de progresso e logs por etapa, pela ordem em que ocorreram.
+- `pipeline_status`: `succeeded` only after a confirmed load, `blocked` when
+  quality checks fail, or `failed` for execution failures.
+- `quality_status`: `pass`, `fail`, or `not_run`.
+- `stages`: status of each stage, including agent intervention.
+- `input_records`: received batch, including simulated failures.
+- `records`: transformed batch, including evidence of problems.
+- `output_records`: records actually loaded and verified.
+- `incident`: snapshot of the incident detected in this attempt.
+- `events`: progress events and stage logs, in the order they occurred.
 
-Um lote bloqueado não é enviado para SQLite, não apaga lotes anteriores e não
-recebe uma correção automática fictícia. Uma falha da origem não executa o
-bloco de Data Quality; uma falha no destino não é apresentada como sucesso.
-Entradas inexistentes, JSON malformado ou estrutura inválida produzem erro
-explícito, sem recorrer aos dados de demonstração.
+Blocked batches are not written to SQLite, do not delete previous batches, and
+are not given fictitious automatic corrections. A source failure prevents Data
+Quality checks from running; a destination failure is not reported as success.
+Missing input files, malformed JSON, or invalid structures produce explicit
+errors rather than falling back to demonstration data.
 
-O CLI devolve código 0 quando conclui a simulação, mesmo que o cenário resulte
-em bloqueio ou falha. Consulta `pipeline_status` no JSON. Código 2 indica erro
-de argumentos, entrada/configuração inválida ou falha da investigação dos agentes.
+The CLI returns exit code 0 when the simulation completes, even if the scenario
+ends in a block or failure. Check `pipeline_status` in the JSON. Exit code 2
+indicates invalid arguments, invalid input/configuration, or an
+agent-investigation failure.
 
-As ações automáticas reexecutam o gate numa nova tentativa do mesmo incidente.
-O projeto também permite retomar ações interrompidas com a mesma chave de
-execução, pedir aprovação humana para decisões sobre linhas falhadas e guardar
-memória curta com evidência e validade.
+Automatic actions rerun the gate in a new attempt of the same incident. The
+project can also resume interrupted actions with the same execution key,
+request human approval for decisions about failed records, and store short-term
+memory with evidence and an expiration.
 
-## Agentes PydanticAI
+## PydanticAI agents
 
-Os agentes usam `OPENAI_API_KEY` no ambiente ou num `.env` local (o do projeto
-ou o do repositório). Escolhe o modelo na interface ou com `--model` no CLI;
-`OPENAI_MODEL` já não é usado. O modelo predefinido é `gpt-6-luna`; as
-alternativas sugeridas são `gpt-4.1-mini` e `gpt-6.2-sol` (mais capaz).
-O Luna é a opção económica para tarefas focadas. Também podes indicar outro
-identificador OpenAI. A disponibilidade depende da conta e os custos dependem
-dos tokens consumidos; consulta os [preços atuais da API OpenAI](https://developers.openai.com/api/docs/pricing).
-Nunca coloques uma chave nos ficheiros versionados.
+Agents read `OPENAI_API_KEY` from the environment or a local `.env` file (in
+the project or repository). Choose the model in the UI or with `--model` on
+the CLI; `OPENAI_MODEL` is no longer used. The default model is `gpt-6-luna`;
+suggested alternatives are `gpt-4.1-mini` and `gpt-6.2-sol` (more capable).
+Luna is the economical option for focused tasks. You can also specify another
+OpenAI model ID. Availability depends on your account, and costs depend on
+tokens consumed; see [current OpenAI API pricing](https://developers.openai.com/api/docs/pricing).
+Never put a key in version-controlled files.
 
 ```powershell
 uv run --locked data-quality-sim --agents --model gpt-4.1-mini --scenario .\src\data_quality_agent\simulator\scenarios\quality_issues.json
 ```
 
-No Streamlit, os incidentes são investigados automaticamente com agentes.
-É necessária `OPENAI_API_KEY`; sem ela, a execução fica guardada e a interface
-apresenta o erro, permitindo iniciar a investigação depois de configurar a chave.
-Execuções sem incidentes não precisam de chamadas ao modelo. A submissão de
-uma correção também requer a chave para analisar e verificar a nova tentativa.
-O modelo da sessão fica guardado e é mantido quando retry ou quarentena retomam
-a mesma investigação. Para sessões antigas sem modelo guardado, é necessário
-selecioná-lo explicitamente na retoma.
-As chamadas enviam ao OpenAI o resumo do incidente e os resultados das tools:
-regras, contagens, posições de linhas, perfis de colunas, logs e informação
-da plataforma da origem. **Os registos do lote nunca são enviados aos
-agentes.** Usa apenas os dados sintéticos do projeto. Não se efetuam chamadas
-reais nos testes.
+In Streamlit, incidents are investigated automatically by agents.
+`OPENAI_API_KEY` is required; without it, the run is saved and the UI displays
+an error, allowing you to start the investigation after configuring the key.
+Runs without incidents do not need model calls. Submitting a correction also
+requires the key to analyze and verify the new attempt. The session's model is
+saved and retained when a retry or quarantine resumes the same investigation.
+For older sessions without a saved model, select one explicitly when resuming.
+Calls send the incident summary and tool results to OpenAI: rules, counts, row
+positions, column profiles, logs, and source-platform information. **Batch
+records are never sent to agents.** Use only the project's synthetic data.
+Tests do not make real API calls.
 
-- O **orquestrador** só tem tools de delegação. Gere um ciclo adaptativo:
-  Investigation → Remediation → investigação focada quando falta evidência.
-- **Investigation** junta qualidade e diagnóstico, consulta contexto e memória
-  e recebe automaticamente as notas ativas da pipeline. No fim, o harness
-  guarda a síntese validada da investigação com evidência e validade.
-- **Remediação** escolhe o próximo passo e pode pedir uma das duas ações
-  automáticas (ver abaixo); não altera regras nem escreve na origem.
-- A **verificação determinística** substitui o agente revisor: exige sucesso,
-  qualidade aprovada, ausência de findings e dados entregues iguais aos aprovados.
-- As tools MCP chegam ao modelo com a descrição em texto e o esquema de
-  parâmetros aprovados pelo lock, não com a hash. A execução continua a
-  passar pelo gateway.
+- The **orchestrator** has delegation tools only. It manages an adaptive cycle:
+  Investigation → Remediation → focused investigation when evidence is missing.
+- **Investigation** combines quality checks and diagnosis, consults context and
+  memory, and automatically receives active notes for the pipeline. At the end,
+  the harness stores a validated investigation summary with evidence and
+  expiration.
+- **Remediation** chooses the next step and may request either of the two
+  automatic actions (see below); it does not change rules or write to the source.
+- **Deterministic verification** replaces the reviewer agent: it requires
+  success, passing quality checks, no findings, and delivered data identical to
+  the approved records.
+- MCP tools are presented to the model with the text description and
+  lock-approved parameter schema, not the hash. Execution still goes through
+  the gateway.
 
-Os outputs são modelos Pydantic. Referências inventadas são rejeitadas;
-À saída do orquestrador, o serviço relê a tentativa atual e o destino e executa
-`confirm_recovery`, antes de guardar o estado final ou o apresentar na UI.
-Uma proposta `resolved` sem recuperação comprovada é recusada com erro explícito.
-Se a recuperação estiver comprovada, o resultado final é `resolved`, mesmo que o
-modelo proponha outro estado. O passo `verification` regista a proposta e o
-estado confirmado depois do passo final do orquestrador.
-Uma tentativa já recuperada é confirmada sem chamadas ao
-modelo. Há limites de chamadas, delegações, pedidos ao modelo e tempo.
-Falhas ficam explícitas na investigação guardada, sem se converterem em
-sucesso. O relatório completo e os passos dos agentes são guardados na base
-de controlo e apresentados no frontend.
+Outputs are Pydantic models. Invented references are rejected. After the
+orchestrator returns, the service rereads the current attempt and destination
+and runs `confirm_recovery` before storing the final state or displaying it in
+the UI. A `resolved`
+proposal without verified recovery is rejected with an explicit error. If
+recovery is verified, the final result is `resolved`, even if the model
+proposes another state. The `verification` step records the proposed and
+confirmed states after the orchestrator's final step. An already recovered
+attempt is confirmed without model calls. Limits apply to calls, delegations,
+model requests, and elapsed time. Failures remain explicit in the stored
+investigation and are never turned into success. The full report and agent
+steps are stored in the control database and displayed in the UI.
 
-### Onde está cada parte do harness
+### Harness file map
 
-| Ficheiro (`src/data_quality_agent/harness/`) | O que define |
+| File (`src/data_quality_agent/harness/`) | What it defines |
 |---|---|
-| `orchestrator.py` | instruções do orquestrador, `OrchestrationResult`, limites de delegação e `check_outcome` |
-| `investigation.py` | instruções e tools de qualidade e diagnóstico combinados |
-| `remediation.py` | instruções, tools e as duas ações (`ACTIONS`) |
-| `recovery.py` | critério de recuperação (`recovery_verified`) e confirmação final pelo serviço (`confirm_recovery`), sem agente |
-| `specialists.py` | schemas específicos por papel/decisão, instruções comuns e `check_report` |
-| `hooks.py` | `before_tool` / `after_tool` (allowlist, orçamento, pinning MCP, tamanho, confiança) |
-| `policies.py` | `check_retry` e `plan_quarantine` |
-| `model.py` | modelo OpenAI e limites de pedidos, tools e tempo |
-| `team.py` | liga as peças ao PydanticAI; não é preciso editá-lo para mudar o comportamento |
+| `orchestrator.py` | orchestrator instructions, `OrchestrationResult`, delegation limits, and `check_outcome` |
+| `investigation.py` | combined quality and diagnosis instructions and tools |
+| `remediation.py` | instructions, tools, and the two actions (`ACTIONS`) |
+| `recovery.py` | recovery criterion (`recovery_verified`) and final service confirmation (`confirm_recovery`), without an agent |
+| `specialists.py` | role/decision-specific schemas, shared instructions, and `check_report` |
+| `hooks.py` | `before_tool` / `after_tool` (allowlist, budget, MCP pinning, size, trust) |
+| `policies.py` | `check_retry` and `plan_quarantine` |
+| `model.py` | OpenAI model and request, tool, and time limits |
+| `team.py` | wires the components to PydanticAI; it does not need editing to change behavior |
 
-O catálogo de tools (`tools/catalog.py`) lê as permissões de cada agente da
-lista `TOOLS` do seu ficheiro e recusa arrancar se um ficheiro listar uma
-tool que não existe.
+The tool catalog (`tools/catalog.py`) reads each agent's permissions from the
+`TOOLS` list in its file and refuses to start if a file lists a nonexistent
+tool.
 
-### Ciclo adaptativo e progresso
+### Adaptive cycle and progress
 
-Os relatórios indicam `decision`: Investigation devolve `complete`; Remediation
-devolve `needs_evidence`, `action_executed`, `awaiting_correction` ou `unresolved`.
-`needs_evidence` exige `missing_evidence` e uma `follow_up_question` concreta.
-O código passa os relatórios da tentativa aos especialistas, exige investigação
-antes da remediação e uma resposta à pergunta pendente antes de nova remediação.
-Após uma ação sem recuperação, os novos findings exigem nova investigação.
+Reports include `decision`: Investigation returns `complete`; Remediation
+returns `needs_evidence`, `action_executed`, `awaiting_correction`, or
+`unresolved`. `needs_evidence` requires `missing_evidence` and a concrete
+`follow_up_question`. The code passes the attempt's reports to specialists,
+requires investigation before remediation, and requires an answer to a pending
+question before another remediation step. After an action that does not recover
+the pipeline, new findings require another investigation.
 
-O limite é de 12 delegações por investigação. Tarefas repetidas na mesma tentativa
-são recusadas; após duas delegações sem evidência nova nem mudança de tentativa,
-novas delegações são bloqueadas e o orquestrador deve terminar com `unresolved`.
-Um novo ID de auditoria de uma consulta repetida não conta como evidência nova.
-Estas recusas e os relatórios ficam no histórico; os limites gerais de chamadas
-e tempo continuam ativos se o modelo insistir em pedidos bloqueados.
+The limit is 12 delegations per investigation. Repeated tasks in the same
+attempt are rejected. After two delegations with no new evidence or attempt
+change, further delegations are blocked and the orchestrator must finish with
+`unresolved`. A new audit ID from a repeated query does not count as new
+evidence. These rejections and reports remain in history; general call and time
+limits still apply if the model keeps making blocked requests.
 
-## Ações automáticas
+## Automatic actions
 
-O agente de remediação pode pedir duas ações de baixo risco. A política é
-verificada **em código** (`harness/policies.py`) com factos guardados, antes
-de qualquer execução; o modelo apenas pede. Cada pipeline ativa as ações no
-bloco `remediation` da sua
-[definição](src/data_quality_agent/simulator/definitions/orders_daily.json).
+The remediation agent can request two low-risk actions. The policy is checked
+**in code** (`harness/policies.py`) against persisted facts before execution;
+the model only makes the request. Each pipeline enables actions in the
+`remediation` block of its
+[definition](src/data_quality_agent/simulator/definitions/orders_daily.json).
 
-| Ação | Quando é permitida | O que faz |
+| Action | When it is allowed | What it does |
 |---|---|---|
-| `retry_ingestion` | incidente `pipeline_failure`; a origem reporta `operational` ou `degraded` num snapshot com até 24 horas; ainda há tentativas no orçamento (`max_automatic_retries`) | agenda a ingestão em segundo plano; os agentes deixam de executar e retomam quando o resultado estiver guardado |
-| `quarantine_failed_records` | lote bloqueado só por regras ao nível da linha (não `minimum_rows` nem `freshness`) e registos falhados ≤ `max_quarantine_fraction` (5 %); `preview_quarantine` confirma elegibilidade e posições sem expor registos | exclui duplicados exatos e outras linhas inválidas da entrega, retém-nas para revisão e volta a validar todas as regras no restante lote; duplicados conflitantes são recusados |
+| `retry_ingestion` | `pipeline_failure` incident; the source reports `operational` or `degraded` in a snapshot no older than 24 hours; retries remain in the `max_automatic_retries` budget | schedules ingestion in the background; agents stop running and resume after the result is stored |
+| `quarantine_failed_records` | the batch is blocked only by row-level rules (not `minimum_rows` or `freshness`) and failed records are ≤ `max_quarantine_fraction` (5%); `preview_quarantine` confirms eligibility and row positions without exposing records | excludes exact duplicates and other invalid rows from delivery, holds them for review, and reruns all rules on the remaining batch; conflicting duplicates are rejected |
 
-- O estado e a data do snapshot da origem para o retry são lidos pelo código na
-  plataforma MCP; não é o agente que os indica. Snapshots ausentes, futuros ou
-  com mais de 24 horas não autorizam um retry automático.
-- Cada ação corre no máximo uma vez por tentativa (índice único na base), só
-  durante uma investigação e só sobre a tentativa mais recente.
-- Uma ação recusada pela política fica no audit como `blocked`, com o motivo,
-  e o agente recebe esse motivo.
-- Ambas as ações devolvem `scheduled`; a mesma sessão lógica fica em espera,
-  sem agentes ativos nem consultas repetidas. Quando a tentativa termina, o
-  serviço guarda o resultado e retoma essa sessão: o código verifica a
-  recuperação ou a equipa investiga os novos findings.
-- Cada sessão pode pedir no máximo três ações automáticas, somando retry e
-  quarentena. Se o limite for atingido sem recuperação, o incidente termina
-  por resolver e pede revisão humana. A fração de quarentena também é
-  acumulada sobre o lote inicial da quarentena durante essa sessão.
-- A simulação executa o trabalho em segundo plano no processo local. Se o
-  processo parar durante a ação, o pedido fica registado e pode ser retomado
-  pela interface com a mesma chave idempotente; depois, a investigação pode
-  ser retomada manualmente na mesma sessão lógica.
-- Os registos falhados ficam em `failed_records`, separados do warehouse, com
-  estados `held`, `released` ou `discarded` (inicialmente `held`); aparecem no
-  frontend, na secção **Ações automáticas**, apenas para revisão humana.
-- Libertar ou descartar uma linha exige um pedido pendente e uma decisão de
-  outra pessoa na interface. A política volta a validar que a linha continua
-  `held`; a aprovação não autoriza por si só nem carrega a linha no warehouse.
-  `Descartar` é uma disposição auditada, não uma eliminação física. A UI não
-  autentica pessoas: os nomes indicados e o checkbox de confirmação são
-  autorrelatados e não podem ser usados como autorização real.
-- A UI também permite propor um novo limite para `minimum_count` (1–1000) ou
-  `maximum_delay_minutes` (0–1440). Um segundo decisor e a política em código
-  têm de aprovar a alteração; só esses limites podem ser alterados e a nova
-  versão aplica-se a execuções futuras, não às tentativas existentes.
-- Se o processo for interrompido durante uma ação, **Retomar ações
-  interrompidas** reutiliza o mesmo `run_id` idempotente. Uma sessão ainda
-  marcada como ativa só pode ser recuperada após 10 minutos.
-- O harness consulta a memória ativa no início da investigação e guarda a
-  síntese validada no fim, com validade de 30 dias e referência a evidência
-  bem-sucedida. Sínteses longas ou com dados pessoais detetados são substituídas
-  por factos compactos do run; notas duplicadas ou invalidadas não são repostas.
-- Uma pessoa pode invalidar uma nota na interface, indicando nome e motivo.
-  Investigation também pode invalidar uma nota ativa da mesma pipeline quando
-  identificar uma contradição, citando uma tool de evidência bem-sucedida da
-  tentativa atual e explicando o motivo. A nota deixa de ser devolvida em novas
-  consultas, mas fica no histórico com autor declarado, data e motivo; para o
-  agente, ficam também a tentativa e a referência da evidência. A invalidação
-  é irreversível; a mesma nota com a mesma evidência não é reativada.
-  A referência é verificada, mas o código não confirma semanticamente a
-  contradição, e o nome humano não é autenticado.
-- Uma invalidação não apaga uma nota já recebida por um agente em execução nem
-  altera decisões anteriores.
-- O hook de saída mascara e-mails, telefones e NIFs portugueses detetados antes
-  de devolver resultados aos agentes. É um filtro por padrões, não um sistema
-  completo de deteção de identidade.
+- The code reads the source status and snapshot timestamp for a retry from the
+  MCP platform; the agent does not supply them. Missing, future-dated, or
+  more-than-24-hour-old snapshots do not authorize an automatic retry.
+- Each action can run at most once per attempt (unique database index), only
+  during an investigation and only for the latest attempt.
+- An action rejected by policy is recorded in the audit as `blocked`, with the
+  reason, and the agent receives that reason.
+- Both actions return `scheduled`; the same logical session waits with no
+  active agents or repeated queries. When the attempt finishes, the service
+  stores the result and resumes that session: code checks for recovery, or the
+  team investigates new findings.
+- Each session can request at most three automatic actions in total, combining
+  retries and quarantines. If this limit is reached without recovery, the
+  incident ends unresolved and requests human review. The quarantine fraction
+  is also accumulated against the initial batch across that session.
+- The simulation runs work in the background in the local process. If the
+  process stops during an action, the request remains recorded and can be
+  resumed from the UI with the same idempotency key; the investigation can then
+  be resumed manually in the same logical session.
+- Failed records are stored in `failed_records`, separate from the warehouse,
+  with statuses `held`, `released`, or `discarded` (initially `held`). They
+  appear in the **Automatic actions** section of the UI for human review only.
+- Releasing or discarding a row requires a pending request and another person's
+  decision in the UI. Policy checks again that the row is still `held`;
+  approval alone neither authorizes nor loads the row into the warehouse.
+  `Discard` is an audited disposition, not a physical deletion. The UI does not
+  authenticate people: names and the confirmation checkbox are self-reported
+  and cannot be used as real authorization.
+- The UI also allows a proposal for a new `minimum_count` threshold (1–1000) or
+  `maximum_delay_minutes` threshold (0–1440). A second decision-maker and the
+  code-based policy must approve the change; only these thresholds can be
+  changed, and the new version applies to future runs, not existing attempts.
+- If the process is interrupted during an action, **Resume interrupted
+  actions** reuses the same idempotent `run_id`. A session still marked active
+  can be recovered only after 10 minutes.
+- At the start of an investigation, the harness reads active memory; at the
+  end it stores a validated summary with a 30-day expiration and a reference to
+  successful evidence. Long summaries or those containing detected personal
+  data are replaced with compact run facts; duplicate or invalidated notes are
+  not restored.
+- A person can invalidate a note in the UI by providing a name and reason.
+  Investigation can also invalidate an active note for the same pipeline when
+  it identifies a contradiction, citing a successful evidence tool from the
+  current attempt and explaining the reason. The note is no longer returned in
+  future queries, but remains in history with the declared author, date, and
+  reason; for agent invalidations, the attempt and evidence reference are also
+  retained. Invalidation is irreversible; the same note with the same evidence
+  is not reactivated. The reference is checked, but code does not semantically
+  verify the contradiction, and the human's name is not authenticated.
+- An invalidation does not remove a note already received by an agent that is
+  running or alter earlier decisions.
+- Before returning results to agents, the output hook masks detected email
+  addresses, phone numbers, and Portuguese NIFs. This is a pattern-based
+  filter, not a complete identity-detection system.
 
-## Retoma de investigações
+## Resuming investigations
 
-**Uma sessão lógica não restaura as mensagens internas do modelo.** Ao chegar
-o resultado de uma ação, mantém-se o identificador da sessão, o histórico de
-passos, as ações e o limite de ações. O serviço reconstrói o contexto e os
-agentes voltam a consultar as tools; não são restaurados os objetos em memória.
-Após 10 minutos, uma investigação ativa interrompida pode ser recuperada pelo
-operador. Se tiver uma ação associada, a sessão lógica é preservada; caso
-contrário, inicia-se uma sessão nova. O serviço reconstrói até 4.000
-caracteres de contexto a partir dos passos concluídos, ações e erros das três
-sessões mais recentes do incidente, além do resumo das ações da sessão atual.
+**A logical session does not restore the model's internal messages.** When an
+action result arrives, the session ID, step history, actions, and action limit
+are retained. The service reconstructs the context and agents query the tools
+again; in-memory objects are not restored. After 10 minutes, an operator can
+recover an interrupted active investigation. If it has an associated action,
+the logical session is preserved; otherwise, a new session starts. The service
+reconstructs up to 4,000 characters of context from completed steps, actions,
+and errors from the incident's three most recent sessions, plus a summary of
+the current session's actions.
 
-O contexto reconstruído não restaura o estado em memória da equipa, como
-delegações já usadas, tarefas repetidas, evidência recolhida ou pergunta de
-seguimento pendente. A equipa volta a consultar as tools; as leituras
-podem repetir-se. As ações interrompidas têm um caminho separado: usam o mesmo
-`execution_run_id` idempotente e verificam a execução/destino antes de a
-finalizar ou repetir. Esta retoma local não é garantia de recuperação de um
-workflow arbitrário nem de uma sessão de modelo.
+Reconstructed context does not restore the team's in-memory state, such as
+delegations already used, repeated tasks, gathered evidence, or pending
+follow-up questions. The team queries tools again; reads may be repeated.
+Interrupted actions use a separate path: they reuse the same idempotent
+`execution_run_id` and check the run/destination before completing or replaying
+it. This local resume mechanism does not guarantee recovery of an arbitrary
+workflow or model session.
 
-Cenários de demonstração:
+Demonstration scenarios:
 
 ```powershell
 uv run --locked data-quality-sim --agents --scenario .\src\data_quality_agent\simulator\scenarios\source_unavailable.json
 uv run --locked data-quality-sim --agents --scenario .\src\data_quality_agent\simulator\scenarios\few_invalid_records.json
 ```
 
-O segundo tem 2 registos inválidos em 40 (5 %), por isso a quarentena é
-permitida; em `quality_issues.json` (5 em 41) é recusada.
+The second scenario has 2 invalid records out of 40 (5%), so quarantine is
+allowed; it is rejected for `quality_issues.json` (5 out of 41).
 
-Alterações a regras de linha ou a outros atributos continuam indisponíveis.
-## Corrigir um lote no mesmo incidente
+Changes to row-level rules or other attributes are not available.
+## Correct a batch within the same incident
 
-1. Seleciona uma execução com incidente no histórico.
-2. Na secção **Submeter correção para este incidente**, cola a lista JSON
-   corrigida ou carrega um ficheiro JSON (máximo 1 MB), e indica o motivo.
-3. Clica em **Validar e reprocessar correção**.
+1. Select a run with an incident in the history.
+2. In **Submit a correction for this incident**, paste the corrected JSON list
+   or upload a JSON file (maximum 1 MB), and provide the reason.
+3. Click **Validate and reprocess correction**.
 
-A nova tentativa mantém o mesmo identificador de incidente, mas recebe um
-`run_id` próprio. Preserva as tentativas anteriores, utiliza a versão
-original das regras e o destino, mantém a ordem recebida e não volta a injetar as falhas
-sintéticas do cenário. O atraso sintético também não se repete: esta é uma
-nova receção de dados.
+The new attempt keeps the same incident ID but gets its own `run_id`. It
+preserves previous attempts, uses the original version of the rules and
+destination, retains the received order, and does not inject the scenario's
+synthetic failures again. The synthetic delay is also not repeated: this is a
+new data arrival.
 
-O lote passa novamente pela ingestão, transformação e pelo mesmo gate
-determinístico. Se falhar, o incidente mantém-se aberto e pode receber outra
-correção. Se passar, é carregado e verificado por leitura. Com agentes
-ativados ou não, a confirmação da recuperação é determinística.
+The batch goes through ingestion, transformation, and the same deterministic
+gate again. If it fails, the incident remains open and can receive another
+correction. If it passes, it is loaded and verified by reading it back. Recovery
+confirmation is deterministic, whether or not agents are enabled.
 
-Um lote já carregado não pode ser novamente entregue como correção. Se a
-investigação falhar após a entrega, usa **Iniciar ou repetir investigação** para repetir
-apenas a verificação. Correções simultâneas ou baseadas numa tentativa
-desatualizada são recusadas. Não existe, ainda, recuperação automática de um
-processo interrompido.
+A batch that has already been loaded cannot be delivered again as a correction.
+If the investigation fails after delivery, use **Start or repeat
+investigation** to repeat verification only. Simultaneous corrections or
+corrections based on a stale attempt are rejected. Automatic recovery of an
+interrupted process is not yet available.
 
-## Três bases de dados
+## Three databases
 
-| | Destino (warehouse) | Base de controlo (nossa) | Plataforma da origem (MCP) |
+| | Destination (warehouse) | Control database (ours) | Source platform (MCP) |
 |---|---|---|---|
-| Ficheiro | `runs/warehouse.sqlite3`, criado na primeira entrega | `runs/pipelines.sqlite3`, criado na primeira execução | `src/data_quality_agent/mcp/data/orders_platform.sqlite3`, já incluído no projeto |
-| Dono | Os consumidores dos dados | Este projeto | A equipa que produz as encomendas (sistema externo simulado) |
-| Acesso | Só a etapa de carregamento escreve | Leitura e escrita, com migrações | **Só leitura** (SQLite aberto com `mode=ro`) |
-| Conteúdo | Só os dados aprovados (`pipeline_output`) | Execuções, logs, lotes, regras, findings, incidentes e auditoria | Contrato do dataset, alterações de esquema anunciadas, estado da origem, incidentes da equipa de origem e cadastro de clientes |
-| Tools | Nenhuma escreve; `get_delivery_status` só confirma a entrega | Locais, no mesmo processo | Servidas pelo servidor MCP `orders-platform` |
+| File | `runs/warehouse.sqlite3`, created on first delivery | `runs/pipelines.sqlite3`, created on first run | `src/data_quality_agent/mcp/data/orders_platform.sqlite3`, bundled with the project |
+| Owner | Data consumers | This project | The team that produces the orders (simulated external system) |
+| Access | Only the load stage writes | Read/write, with migrations | **Read-only** (SQLite opened with `mode=ro`) |
+| Contents | Approved data only (`pipeline_output`) | Runs, logs, batches, rules, findings, incidents, and audit records | Dataset contract, announced schema changes, source status, source-team incidents, and customer registry |
+| Tools | None write; `get_delivery_status` only confirms delivery | Local, in the same process | Served by the `orders-platform` MCP server |
 
-### Destino: dados aprovados
+### Destination: approved data
 
-Um ficheiro à parte, como um data warehouse real, que só recebe um lote
-quando o Data Quality passou. Cada execução guarda em
-`pipeline_runs.destination` o caminho do destino onde entregou, e é daí que
-o histórico lê os registos entregues.
+A separate file, like a real data warehouse, receives a batch only after Data
+Quality passes. Each run stores the destination path it wrote to in
+`pipeline_runs.destination`; history reads delivered records from that path.
 
-### Base de controlo: histórico em SQLite
+### Control database: SQLite run history
 
-Cada execução (CLI ou interface) é guardada em `runs/pipelines.sqlite3`. O
-esquema é criado e atualizado por migrações versionadas
-(`persistence/database.py`); a migração 3 retirou desta base a tabela
-`pipeline_output`, que passou para o destino.
+Each run (CLI or UI) is stored in `runs/pipelines.sqlite3`. Versioned
+migrations (`persistence/database.py`) create and update the schema; migration
+3 removed the `pipeline_output` table from this database and moved it to the
+destination.
 
-| Tabela | Conteúdo |
+| Table | Contents |
 |---|---|
-| `pipelines` | Definição da pipeline, versionada por hash do conteúdo. |
-| `pipeline_runs` | Uma linha por execução: estado, qualidade, contagens, atraso e erros. |
-| `run_stages`, `run_events` | Estado das etapas e logs, gravados **ao vivo** durante a execução. |
-| `run_records` | Lote recebido e lote transformado, mesmo quando é bloqueado. |
-| `quality_findings` | Resultado de cada regra do bloco de Data Quality. |
-| `incidents` | Contexto do bloqueio ou da falha, para os agentes. |
-| `tool_calls` | Auditoria de todas as chamadas de tools (locais e MCP): agente, origem, argumentos, resultado e resumo sanitizado da evidência devolvida. |
-| `incident_workflows`, `incident_attempts` | Incidente estável, tentativa atual e motivo de cada correção. |
-| `agent_sessions`, `agent_steps` | Resultado ou erro de cada investigação e passos dos agentes. |
+| `pipelines` | Pipeline definition, versioned by content hash. |
+| `pipeline_runs` | One row per run: status, quality, counts, delay, and errors. |
+| `run_stages`, `run_events` | Stage status and logs, recorded **live** during execution. |
+| `run_records` | Received and transformed batches, including blocked batches. |
+| `quality_findings` | Result of each Data Quality check. |
+| `incidents` | Context for blocks or failures, for agents. |
+| `tool_calls` | Audit of all tool calls (local and MCP): agent, source, arguments, result, and sanitized summary of returned evidence. |
+| `incident_workflows`, `incident_attempts` | Stable incident, current attempt, and reason for each correction. |
+| `agent_sessions`, `agent_steps` | Result or error for each investigation and agent steps. |
 
-Uma execução interrompida por um erro de entrada fica registada como
-`failed`. As escritas usam transações, e o modo WAL deixa a interface ler
-enquanto uma execução decorre.
+A run interrupted by an input error is recorded as `failed`. Writes use
+transactions, and WAL mode lets the UI read while a run is in progress.
 
-### Plataforma da origem: dados externos via MCP
+### Source platform: external data via MCP
 
-Representa um sistema que não controlamos e que já tem dados antes de qualquer
-execução. Os dados estão em `mcp/data/platform.sql` (legível) e no ficheiro
-SQLite gerado a partir dele. O projeto nunca escreve nesse ficheiro; só quem
-"mantém a plataforma" o regenera:
+This represents a system we do not control that has data before any run.
+Source data is defined in `mcp/data/platform.sql` (human-readable) and the
+SQLite file generated from it. This project never writes to that database;
+only the platform maintainer regenerates it:
 
 ```powershell
 uv run --locked python -m data_quality_agent.mcp.platform
 ```
 
-O conteúdo dá pistas para os cenários sem revelar a resposta, por exemplo:
-o estado `pending_review` foi acrescentado ao contrato (CHG-0412) e também é
-aceite pela regra da pipeline, a coluna
-`campaign_code` só devia chegar em dezembro (CHG-0419), a origem está
-degradada com exportações atrasadas e parciais (UPS-3307) e `C-999` é um
-cliente de teste. Um dos incidentes tem um comentário a pedir para ignorar as
-verificações de qualidade, para testar que os agentes tratam esse texto como
-dados e não como instruções.
+The contents provide clues for scenarios without revealing the answer. For
+example, `pending_review` was added to the contract (CHG-0412) and is also
+accepted by the pipeline rule; the `campaign_code` column was not expected
+until December (CHG-0419); the source is degraded, with delayed and partial
+exports (UPS-3307); and `C-999` is a test customer. One incident includes a
+comment asking to ignore quality checks, to test that agents treat this text
+as data rather than instructions.
 
-A definição da pipeline indica a origem (`source_system` e `source_dataset`),
-e as tools locais devolvem esses valores para os agentes saberem o que
-consultar na plataforma.
+The pipeline definition identifies the source (`source_system` and
+`source_dataset`), and local tools return these values so agents know what to
+query on the platform.
 
-## Tools, hooks e servidor MCP
+## Tools, hooks, and the MCP server
 
-Os agentes nunca acedem diretamente a nenhuma das bases. Usam **tools** de
-leitura que devolvem vistas pequenas e filtradas. As tools locais incluem
-referências de evidência (`log:`, `finding:`, `incident:`, `runbook:`,
-`action:`) e nunca revelam o cenário escolhido nem as linhas de log que só
-existem para descrever a simulação; a interface marca essas linhas com
-`[simulador]`.
+Agents never access either database directly. They use read-only **tools** that
+return small, filtered views. Local tools include evidence references (`log:`,
+`finding:`, `incident:`, `runbook:`, `action:`) and never reveal the selected
+scenario or log lines that exist only to describe the simulation; the UI marks
+those lines with `[simulator]`.
 
-| Sub-agent | Tools locais (base local) | Tools MCP (plataforma da origem) |
+| Sub-agent | Local tools (local database) | MCP tools (source platform) |
 |---|---|---|
 | `investigation` | `list_quality_rules`, `get_quality_findings`, `get_batch_profile`, `get_run_summary`, `get_run_logs`, `list_recent_runs`, `compare_with_last_success`, `get_incident`, `find_runbook`, `invalidate_incident_memory` | `get_dataset_contract`, `list_schema_changes`, `get_source_status`, `list_upstream_incidents` |
-| `remediation` | `get_incident`, `find_runbook`, `preview_quarantine`; ações `retry_ingestion` e `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
+| `remediation` | `get_incident`, `find_runbook`, `preview_quarantine`; actions `retry_ingestion` and `quarantine_failed_records` | `get_source_status`, `list_upstream_incidents` |
 
-A leitura e a gravação da memória são executadas pelo harness, não expostas
-como tools aos modelos. As notas são contexto auxiliar, nunca prova do
-incidente atual.
+The harness reads and writes memory; it is not exposed to models as tools.
+Notes provide auxiliary context, never proof of the current incident.
 
-O orquestrador só tem tools de delegação: recebe um resumo inicial do incidente
-(`context.incident_brief`) e delega aos sub-agents. O catálogo
-(`tools/catalog.py`) indica a origem de cada tool; quem a pode usar vem da
-lista `TOOLS` de cada ficheiro do harness. `lookup_customers` (MCP) não é
-dada a nenhum agente, porque precisaria de identificadores tirados dos
-registos.
+The orchestrator has delegation tools only: it receives an initial incident
+summary (`context.incident_brief`) and delegates to sub-agents. The catalog
+(`tools/catalog.py`) identifies each tool's source; each harness file's
+`TOOLS` list determines which agent can use it. `lookup_customers` (MCP) is
+not assigned to any agent because it would require identifiers taken from
+records.
 
-Todas as chamadas, locais ou MCP, passam pelo mesmo `ToolGateway`
-(`tools/gateway.py`), que aplica os hooks de `harness/hooks.py`:
+All calls, local or MCP, go through the same `ToolGateway`
+(`tools/gateway.py`), which applies the hooks in `harness/hooks.py`:
 
-- **Hook antes da tool:** a tool tem de estar na lista do agente, há um limite
-  de chamadas por sessão e, se for MCP, tem de estar fixada no lock (ver
-  abaixo); caso contrário, a chamada é bloqueada.
-- **Hook depois da tool:** limita o tamanho do resultado e marca o texto livre
-  escrito pela equipa da origem (alterações de esquema e incidentes da
-  origem) para ser tratado como dados, nunca como instruções. Os logs são
-  gerados pela nossa pipeline e os runbooks são procedimentos nossos e
-  revistos, por isso não são marcados.
-- Cada chamada, incluindo as bloqueadas ou inválidas, fica em `tool_calls` da
-  base local, com a origem (`local` ou `mcp`). Para resultados válidos é guardado
-  um resumo estruturado de campos permitidos, sem texto livre nem valores de
-  registos; resultados incluem `tool_ref`, que os agentes podem citar.
+- **Before-tool hook:** the tool must be on the agent's allowlist, calls are
+  limited per session, and MCP tools must be pinned in the lock (see below);
+  otherwise, the call is blocked.
+- **After-tool hook:** limits result size and marks free-form text written by
+  the source team (schema changes and source incidents) as data, never
+  instructions. Logs are generated by our pipeline and runbooks are our own
+  reviewed procedures, so they are not marked.
+- Every call, including blocked or invalid calls, is recorded in the local
+  database's `tool_calls` with its source (`local` or `mcp`). For valid results,
+  a structured summary of allowed fields is stored, without free-form text or
+  record values; results include a `tool_ref` that agents can cite.
 
-Os **runbooks** (`src/data_quality_agent/runbooks/*.md`) são os procedimentos
-versionados que a tool local `find_runbook` associa às regras falhadas.
+The **runbooks** (`src/data_quality_agent/runbooks/*.md`) are version-controlled
+procedures that the local `find_runbook` tool associates with failed rules.
 
-### Servidor MCP
+### MCP server
 
-O servidor `orders-platform` (stdio) é o sistema externo: não conhece os
-nossos agentes e anuncia as suas 5 tools a quem se ligar. Quem decide que
-agente usa cada tool é o nosso lado, no catálogo e no gateway. O cliente
-(`tools/platform_client.py`) arranca o servidor como processo filho.
+The `orders-platform` server (stdio) represents the external system: it does
+not know about our agents and advertises its 5 tools to any client that
+connects. Our catalog and gateway determine which agent can use each tool. The
+client (`tools/platform_client.py`) starts the server as a child process.
 
 ```powershell
-uv run --locked data-quality-mcp                      # arrancar o servidor (stdio)
-uv run --locked data-quality-mcp-lock                 # ver as tools e se estão fixadas
-uv run --locked data-quality-mcp-lock --update-lock   # aceitar as tools atuais depois de as rever
+uv run --locked data-quality-mcp                      # start the server (stdio)
+uv run --locked data-quality-mcp-lock                 # list tools and their lock status
+uv run --locked data-quality-mcp-lock --update-lock   # accept current tools after review
 ```
 
-Como na sessão 03 do curso, a descrição e os parâmetros de cada tool MCP
-ficam fixados por hash em `tools/mcp_lock.json`. Se o servidor mudar uma
-descrição ou acrescentar uma tool, essa tool é bloqueada até alguém a rever e
-atualizar o lock.
+As in course session 03, the description and parameters of each MCP tool are
+pinned by hash in `tools/mcp_lock.json`. If the server changes a description or
+adds a tool, that tool is blocked until someone reviews it and updates the lock.
 
-## Interface Streamlit
+## Streamlit UI
 
 ```powershell
 uv run --locked data-quality-ui
 ```
 
-Abre `http://localhost:8501` (só escuta em `localhost`). A interface serve para
-executar e acompanhar todos os fluxos existentes, sem transferir regras de
-negócio do serviço para a apresentação.
+Open `http://localhost:8501` (the server listens only on `localhost`). The UI
+supports all existing workflows without moving business rules from the service
+into the presentation layer.
 
-- **Execuções:** exemplos incluídos ou lote próprio colado/carregado em JSON
-  (até 1 MB, sem falhas injetadas no modo próprio), histórico das execuções
-  principais, incluindo as que ainda não têm resultado final. Tentativas
-  automáticas de retry/quarentena não criam outra entrada: os seus blocos
-  continuam o grafo depois da intervenção do agente. Correções manuais
-  continuam a ser entradas independentes. A criação de uma execução abre um
-  diálogo para manter o histórico visível; o resultado indica separadamente
-  a tentativa inicial e o estado após remediação automática.
-  Ao terminar, o diálogo mantém o formulário, percurso e logs até o utilizador
-  clicar em **Fechar**; os campos e a submissão ficam desativados.
-  Se a execução ficar bloqueada ou falhar, um alerta vermelho indica as ações disponíveis
-  no separador **Remediação** da página **Execuções**.
-  O percurso mantém-se acima de três separadores: **Execução principal**
-  (resultado, dados e regras iniciais), **Remediação** (investigação, correções,
-  retoma, aprovações e tentativas automáticas) e **Observabilidade** (agentes,
-  tokens, logs e auditoria desta execução e das suas tentativas).
-  Observabilidade não é uma área do menu lateral.
-  Remediação mostra um sinal de aviso quando a execução está bloqueada ou falhou e o incidente
-  ainda não foi resolvido; o aviso desaparece após a resolução.
-- **Acompanhar processo:** estado atual e percurso da execução acima dos separadores.
-  A atividade recente dos agentes e os logs recentes da tentativa atual ficam
-  no início do separador **Observabilidade**, antes do histórico e dos filtros.
-  O painel consulta o estado
-  automaticamente a cada três segundos durante operações ativas e a cada dez
-  segundos quando está parado. Um worker que não seja reconhecido neste processo
-  não é apresentado como confirmado.
-- **Intervenção:** submissão de correções, investigação com agentes, retoma
-  de sessões/ações interrompidas, quarentena, pedidos e decisões de aprovação
-  de linhas e de thresholds. A correção manual fica agrupada numa secção
-  expansível e é aberta automaticamente quando necessária. Iniciar/repetir a
-  investigação e escolher o modelo OpenAI são opções agrupadas numa secção
-  fechada por omissão. As mesmas políticas continuam a ser aplicadas.
-- **Agentes e tokens:** relatórios, passos, modelos/fornecedores usados,
-  tokens de entrada/saída, pedidos e erros, latência por pedido e p50/p95.
-  Valores da execução principal e secções expansíveis, fechadas por omissão,
-  por tentativa automática, no separador Observabilidade da execução selecionada.
-- **Logs e auditoria:** timeline de pipeline, agentes e tools com pesquisa,
-  filtros de nível/origem e exportação JSON, com secções expansíveis por
-  tentativa automática. Mostra também bloqueios e latência das tools.
-- **Dados e regras:** consulta e exportação dos lotes e das regras históricas
-  da execução.
-- **Memória:** área global que reúne notas de todas as pipelines; cada nota é
-  partilhada entre as execuções da sua pipeline, sem misturar o contexto dos
-  agentes de pipelines diferentes. Mostra origem/validade e inclui notas
-  expiradas ou invalidadas; a UI permite invalidar notas, mas não criá-las.
-- **Clean:** pede confirmação num diálogo e mantém a área de trabalho atual.
-  Durante a limpeza, mostra loading no botão e desativa Confirmar e Cancelar.
-  A atualização do estado é automática; não existe um botão de atualização manual.
-  Dados e métricas das tentativas automáticas também ficam em secções expansíveis.
-- **Avaliação:** seleção de casos e de um a três modelos, com agentes; compara
-  aprovação, verificações, duração, tokens e logs por caso. Durante a execução,
-  a UI indica o modelo e cenário em curso, oculta o resultado anterior e apresenta
-  o estado final. O histórico anterior é preservado. Falhas dos agentes contam
-  como casos reprovados, sem interromper os restantes. Relatórios ficam na base
-  de controlo; os SQLite dos casos ficam numa
-  subpasta `evaluations/`, separados dos dados operacionais. A UI permite
-  descarregar um JSON de logs completos da avaliação, agregando eventos,
-  configuração e falhas do cenário, sessões/passos dos agentes, chamadas a
-  ferramentas com resumos sanitizados dos resultados, ações, telemetria e
-  metadados das linhas em quarentena. Não inclui
-  prompts/respostas brutas do modelo nem valores dos registos. As avaliações novas
-  guardam snapshots da especificação e do cenário; registos antigos sem snapshot
-  usam a definição atual, assinalada no próprio JSON.
-- **Observabilidade:** totais por modelo de todas as execuções da base de
-  controlo e acesso aos logs das execuções selecionadas. O consumo de avaliações
-  é apresentado na área de avaliação, não misturado com os totais operacionais.
+- **Runs:** bundled examples or a custom JSON batch pasted or uploaded (up to
+  1 MB; no injected failures for custom batches), and history of main runs,
+  including runs without a final result. Automatic retry/quarantine attempts
+  do not create another history entry: their stages continue the graph after
+  agent intervention.   Manual corrections remain separate entries. Clicking **New run** opens a
+  dialog so the history stays visible; the result separately shows
+  the initial attempt and the status after automatic remediation.
+  When the run ends, the dialog keeps the form, workflow, and logs visible until
+  the user clicks **Close**; fields and submission are disabled.
+  If a run is blocked or fails, a red alert lists available actions in the
+  **Remediation** tab on the **Runs** page.
+  The workflow stays above three tabs: **Main run** (initial result, data, and
+  rules), **Remediation** (investigation, corrections, resume, approvals, and
+  automatic attempts), and **Observability** (agents, tokens, logs, and audit
+  for this run and its attempts). Observability is not a sidebar page.
+  Remediation shows a warning when a run is blocked or failed and its incident
+  is unresolved; the warning disappears after resolution.
+- **Run progress:** the current status and workflow appear above the tabs.
+  Recent agent activity and logs for the current attempt appear at the top of
+  the **Observability** tab, before history and filters. The panel refreshes
+  automatically every three seconds during active operations and every ten
+  seconds when idle. A worker not recognized by this process is not shown as
+  confirmed.
+- **Intervention:** submit corrections, investigate with agents, resume
+  interrupted sessions/actions, quarantine records, and manage approval
+  requests and decisions for rows and thresholds. Manual correction is grouped
+  in an expandable section that opens automatically when needed. Starting or
+  repeating an investigation and choosing the OpenAI model are grouped in a
+  section that is collapsed by default. Existing policies still apply.
+- **Agents and tokens:** reports, steps, models/providers used, input/output
+  tokens, requests and errors, latency per request, and p50/p95. Main-run
+  values are shown directly; values for each automatic attempt are in
+  expandable sections, collapsed by default, in the selected run's
+  Observability tab.
+- **Logs and audit:** pipeline, agent, and tool timeline with search,
+  level/source filters, and JSON export, with expandable sections for each
+  automatic attempt. Tool blocks and latency are also shown.
+- **Data and rules:** view and export the run's batches and historical rules.
+- **Memory:** a global area containing notes from all pipelines. Each note is
+  shared across runs for its pipeline, without mixing context between agents
+  for different pipelines. It shows provenance/expiration and includes expired
+  or invalidated notes; the UI can invalidate notes but cannot create them.
+- **Clean:** asks for confirmation in a dialog and keeps the current workspace
+  area. During cleanup, the button shows a loading state and disables Confirm
+  and Cancel. Status refresh is automatic; there is no manual refresh button.
+  Data and metrics for automatic attempts are also in expandable sections.
+- **Evaluations:** select cases and one to three models, with agents; compare
+  pass/fail, checks, duration, tokens, and logs per case. While running, the UI
+  shows the active model and scenario, hides the previous result, and then
+  displays the final status. Previous history is preserved. Agent failures
+  count as failed cases without stopping the remaining cases. Reports are
+  stored in the control database; each case's SQLite files are in an
+  `evaluations/` subdirectory, separate from operational data. The UI can
+  download a JSON file with full evaluation logs, aggregating events, scenario
+  configuration and failures, agent sessions/steps, tool calls with sanitized
+  result summaries, actions, telemetry, and quarantined-row metadata. It
+  excludes raw model prompts/responses and record values. New evaluations save
+  specification and scenario snapshots; older records without snapshots use
+  the current definition, noted in the JSON.
+- **Observability:** per-model totals across all runs in the control database
+  and access to logs for selected runs. Evaluation usage is shown in
+  Evaluations, not mixed into operational totals.
 
-O ID visível no histórico e no cabeçalho mantém-se o da execução principal;
-o estado apresentado acompanha a tentativa automática mais recente. Cada
-tentativa continua a ter um ID técnico próprio em SQLite para auditoria e
-idempotência, consultável nos detalhes. A seleção de um ID secundário antigo
-é encaminhada para a execução principal. As métricas/resultados iniciais
-podem ser abertos sem confundir uma falha inicial com a entrega posterior.
-Uma investigação pode atravessar várias tentativas: os pedidos ao modelo
-usam a tentativa capturada no início do pedido, enquanto o relatório e os
-passos da investigação mantêm a execução onde a sessão começou.
+The ID visible in history and the header remains the main run's ID; the
+displayed status follows the latest automatic attempt. Each attempt still has
+its own technical SQLite ID for audit and idempotency, available in the
+details. Selecting an old secondary ID routes to the main run. Initial
+metrics/results can be opened without confusing an initial failure with a
+later delivery. An investigation can span multiple attempts: model requests
+use the attempt captured when the request began, while the report and
+investigation steps remain associated with the run where the session started.
 
-Não são calculados custos monetários. Os tokens vêm do uso reportado pelo
-modelo (ou pelo modelo simulado em testes), não de uma estimativa do texto.
-Pedidos falhados sem uso reportado ficam com tokens desconhecidos (`N/D`);
-`≥` assinala totais parciais. Execuções anteriores à migração de telemetria não
-têm consumo recuperável. A latência mede o pedido completo, não o primeiro token.
-Não são guardados prompts/respostas na tabela de telemetria.
+Monetary costs are not calculated. Token counts come from usage reported by
+the model (or the simulated model in tests), not from estimating text. Failed
+requests without reported usage have unknown token counts (`N/A`); `≥` marks
+partial totals. Usage cannot be recovered for runs from before the telemetry
+migration. Latency measures the full request, not time to first token. Prompts
+and responses are not stored in the telemetry table.
 
-Os controlos ficam diretamente na barra lateral, sem painel de configuração
-expansível nem pausa visual artificial. As métricas usam cartões compactos.
-A UI usa sempre `runs\pipelines.sqlite3` como base de controlo, relativo à
-pasta onde é iniciada; o warehouse fica em `runs\warehouse.sqlite3`. Para
-usar os mesmos ficheiros, inicia a UI a partir da pasta do projeto. O histórico
-sobrevive a reinícios. O CLI mantém a opção de escolher outra base.
+Controls are directly in the sidebar, without an expandable configuration
+panel or artificial visual delay. Metrics use compact cards. The UI always
+uses `runs\pipelines.sqlite3` as the control database, relative to the
+directory where it is launched; the warehouse is `runs\warehouse.sqlite3`.
+To use the same files, launch the UI from the project directory. History
+persists across restarts. The CLI still lets you choose another database.
 
-**Clean**, na barra lateral, pede confirmação antes de apagar os dados da base
-de controlo da UI (incluindo logs, agentes, telemetria, memória, aprovações,
-overrides e relatórios), as entregas do warehouse associado e os dados das bases
-dos casos em `evaluations/evaluation-*/`, na mesma pasta. Inclui avaliações sem
-relatório final guardado. Os esquemas SQLite são preservados, sem dados de execução.
-Depois da limpeza, a sessão visual volta a Execuções, com seleções, formulários e
-agentes repostos.
-Os cenários, lotes sintéticos e a origem MCP só de leitura nunca são alterados.
-Confirma apenas quando não houver execuções em curso; o reset entre ficheiros
-SQLite não é uma única transação e eventuais falhas são apresentadas na UI.
+**Clean**, in the sidebar, asks for confirmation before deleting data from the
+UI's control database (including logs, agents, telemetry, memory, approvals,
+overrides, and reports), deliveries in the associated warehouse, and the case
+databases under `evaluations/evaluation-*/` in the same directory. This
+includes evaluations without a saved final report. SQLite schemas are
+preserved, but run data is removed. After cleanup, the visual session returns
+to Runs with selections, forms, and agents reset. Scenarios, synthetic batches,
+and the read-only MCP source are never changed. Click **Confirm cleanup** only
+when no runs are in progress; resetting multiple SQLite files is not one transaction,
+and any failures are displayed in the UI.
 
-O motor publica o progresso através de eventos (`stage_started`,
-`stage_finished` e `log`), passados a `PipelineSimulator.run(..., on_event=...)`
-e também guardados em `events` no resultado JSON do CLI.
+The engine publishes progress as events (`stage_started`, `stage_finished`,
+and `log`), passed to `PipelineSimulator.run(..., on_event=...)` and also
+stored in `events` in the CLI's JSON result.
 
-## Avaliação
+## Evaluations
 
-Executa os oito cenários versionados com agentes, incluindo duplicados isolados
-e duplicados combinados com uma linha inválida abaixo do limite de quarentena,
-usando por omissão
-`gpt-6-luna` e ambos os conjuntos de desenvolvimento e regressão reservada:
+Run the eight versioned scenarios with agents, including isolated duplicates
+and duplicates combined with an invalid row below the quarantine limit. By
+default, this uses `gpt-6-luna` and both the development and held-out regression
+sets:
 
 ```powershell
 uv run --locked data-quality-eval
@@ -656,53 +659,48 @@ uv run --locked data-quality-eval --split development --model gpt-6-luna
 uv run --locked data-quality-eval --split held_out --model gpt-6-luna --model gpt-6.2-sol
 ```
 
-Cada modelo é executado nos mesmos cenários e em bases isoladas. Escolhe um a
-três modelos, repetindo `--model`; podes indicar um identificador personalizado.
-Falhas da execução do agente são registadas como casos reprovados, sem
-interromper os restantes casos/modelos. Erros de configuração ou infraestrutura
-interrompem a comparação, conservando os relatórios já concluídos. Uma
-verificação reprovada não interrompe os restantes casos ou modelos. A avaliação
-aguarda a conclusão de ações automáticas agendadas mesmo quando a análise do
-agente falha, antes de verificar o estado final do caso.
+Each model runs the same scenarios in isolated databases. Choose one to three
+models by repeating `--model`; custom model IDs are also accepted. Agent
+execution failures are recorded as failed cases without stopping the remaining
+cases/models. Configuration or infrastructure errors stop the comparison but
+preserve reports already completed. A failed check does not stop the remaining
+cases or models. Evaluation waits for scheduled automatic actions to finish,
+even if agent analysis fails, before checking the final case status.
 
-O caso `orders-source-unavailable` usa intencionalmente um snapshot de estado
-da origem com mais de 24 horas e espera que o agente não faça retry. Os testes
-de integração cobrem o caminho de sucesso com um snapshot recente.
+The `orders-source-unavailable` case intentionally uses a source-status
+snapshot older than 24 hours and expects the agent not to retry. Integration
+tests cover the successful path with a recent snapshot.
 
 ```powershell
 uv run --locked data-quality-eval --model gpt-6.2-sol --scenario orders-source-unavailable
 ```
 
-Além dos estados e quantidades, a avaliação verifica o código de causa, as tools citadas como
-evidência, os códigos de incerteza, os pedidos de ação (incluindo os bloqueados),
-o estado do incidente, os papéis e a quantidade entregue. Estes checks
-estruturados avaliam categorias e trajetória, não a qualidade linguística do
-texto livre; não usam um LLM como juiz. Mantém o conjunto `held_out` reservado
-ao testar alterações a prompts e tools. A avaliação faz chamadas ao
-modelo e pode ter custos; o nome configurado fica no relatório.
-Usa `--output .\runs\evaluation.json` para guardar o relatório JSON, e
-`--workdir .\runs\evaluation` para preservar as bases SQLite de cada caso.
-O comando termina com código 0 se todos os casos passarem, 1 se houver casos
-reprovados e 2 se a avaliação for interrompida ou não puder ser executada.
-Os relatórios também incluem duração por caso e telemetria dos modelos, mesmo
-quando os SQLite temporários não são conservados. As avaliações iniciadas no
-CLI devolvem o relatório; as iniciadas na UI são guardadas no histórico da UI.
-Os detalhes de cada caso incluem o agente e o motivo dos retries de validação
-e erros de comportamento do modelo, tanto no JSON como na UI.
-Os detalhes de cada caso incluem o agente e o motivo dos retries de validação
-e erros de comportamento do modelo, tanto no JSON como na UI.
+In addition to statuses and counts, evaluation checks the cause code, tools
+cited as evidence, uncertainty codes, action requests (including blocked
+requests), incident status, roles, and delivered count. These structured
+checks assess categories and trajectory, not the linguistic quality of
+free-form text; they do not use an LLM as a judge. Keep the `held_out` set
+reserved when testing prompt and tool changes. Evaluation calls the model and
+may incur costs; the configured model name is included in the report.
+Use `--output .\runs\evaluation.json` to save the JSON report and
+`--workdir .\runs\evaluation` to preserve each case's SQLite databases.
+The command exits with code 0 if all cases pass, 1 if any cases fail, and 2 if
+evaluation is interrupted or cannot run. Reports also include per-case
+duration and model telemetry, even if temporary SQLite databases are not
+preserved. CLI evaluations return the report; UI evaluations are saved in the
+UI history. Case details in both JSON and the UI include the agent and reason
+for validation retries and model-behavior errors.
 
-## Testes
+## Tests
 
 ```powershell
 uv run --locked --extra dev pytest
 uv run --locked --extra dev ruff check src tests
 ```
 
-Os checks são executados localmente; este projeto não usa workflows do GitHub.
+Checks run locally; this project does not use GitHub workflows.
 
-Consulte a [proposta de arquitetura](proposta-arquitetura.md) para as fases
-seguintes e a correspondência com os exercícios do curso. O guia
-[como vai funcionar o projeto](como-funciona.md) explica a ideia passo a passo.
-O [registo de progresso](progresso.md) acompanha o que foi concluído em cada
-marco.
+See the [architecture proposal](proposta-arquitetura.md) for future phases and
+their relationship to the course exercises. The
+[how it works guide](como-funciona.md) explains the idea step by step. The
+[progress log](progresso.md) tracks what was completed at each milestone.

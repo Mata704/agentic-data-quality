@@ -104,7 +104,7 @@ def test_comparison_reports_model_and_scenario_progress() -> None:
     assert comparison.error is None
     assert progress == [
         "Modelo 1/1: test-model",
-        "test-model · Cenário 1/1: healthy-orders",
+        "test-model · Scenario 1/1: healthy-orders",
     ]
 
 
@@ -129,9 +129,9 @@ def test_comparison_keeps_agent_failures_as_failed_cases(monkeypatch: pytest.Mon
     assert len(result.reports) == 3
     assert result.error is None
     assert result.reports[0].failed_cases == 1
-    with pytest.raises(ValueError, match="três modelos"):
+    with pytest.raises(ValueError, match="three distinct models"):
         evaluate_comparison(["a", "b", "c", "d"], scenario_ids=["healthy-orders"])
-    with pytest.raises(ValueError, match="distintos"):
+    with pytest.raises(ValueError, match="distinct models"):
         evaluate_comparison(["a", "a"], scenario_ids=["healthy-orders"])
 
 

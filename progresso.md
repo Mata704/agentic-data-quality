@@ -1,644 +1,644 @@
-# Registo de progresso
-
-Este documento acompanha, por marcos, o trabalho efetivamente concluído no
-projeto. Cada entrada deve registar a data, o que foi alterado e como foi
-validado; planos futuros devem ser identificados como pendentes, não como
-funcionalidades existentes.
-
-## 2026-11-15 — Fundação do projeto e simulador inicial
-
-### Feito
-
-- Criada a pasta independente `projects/agentic-data-quality/`, com
-  configuração própria de Python e UV (`pyproject.toml`, `uv.lock` e ambiente
-  virtual local).
-- Criado o pacote `data_quality_agent` e um CLI para executar cenários e
-  imprimir resultados estruturados em JSON.
-- Implementado um simulador determinístico de pipelines com dados sintéticos
-  de encomendas. A seed do cenário torna reproduzível a ordenação dos registos.
-- Implementadas verificações de schema, valores obrigatórios, unicidade,
-  intervalos numéricos, valores permitidos, integridade referencial, volume
-  mínimo e frescura dos dados.
-- Criados cenários para execução saudável, múltiplos problemas de qualidade,
-  alteração de schema, atraso/baixo volume e indisponibilidade da fonte.
-- Separados os estados da execução do pipeline e das verificações de Data
-  Quality: uma pipeline pode terminar com sucesso e ainda assim produzir
-  achados de qualidade; uma fonte indisponível deixa as verificações como não
-  executadas.
-- Documentadas instalação, execução e testes no `README.md`.
-
-### Validação
-
-- `uv sync --extra dev` — concluído.
-- `uv run pytest` — 5 testes passaram.
-- `uv lock --check` — concluído.
-- `uv build` — wheel e source distribution construídos; os ficheiros JSON de
-  definições, datasets e cenários foram confirmados no wheel.
-- Execuções CLI dos cenários saudável e com problemas de qualidade — resultados
-  estruturados e esperados.
-
-### Ainda por fazer
-
-Agentes, workflows, persistência SQLite, ferramentas MCP e interface Streamlit
-ainda não foram implementados. A próxima etapa prevista é evoluir o simulador
-e o harness determinístico antes de integrar agentes.
-
-## 2026-11-15 — Guia de funcionamento
-
-- Criado o guia [como vai funcionar o projeto](como-funciona.md), com um
-  esquema, um exemplo e as fases previstas, distinguindo o que já existe do
-  que ainda será desenvolvido.
-- Adicionada uma ligação ao guia no `README.md`. Esta alteração é apenas
-  documental; não modifica o comportamento do simulador.
-
-## 2026-11-15 — Pipeline de ingestão e ponto de intervenção dos agentes
-
-### Feito
-
-- Evoluído o simulador para uma pipeline com etapas explícitas: ingestão JSON,
-  transformação, Data Quality determinístico, intervenção dos agentes,
-  revalidação e carregamento.
-- Adicionados `--input` para receber um lote local e `--database` para escolher
-  o destino SQLite. Os dados sintéticos e cenários existentes continuam
-  disponíveis.
-- Implementada uma transformação simples que normaliza `status`, sem alterar
-  o ficheiro de entrada. O resultado distingue dados recebidos, transformados
-  e carregados.
-- Extraídas as regras para um bloco de Data Quality separado. A verificação
-  de schema também deteta uma coluna em falta num único registo.
-- Alterado intencionalmente o comportamento anterior: problemas de qualidade
-  deixam agora a pipeline `blocked`, em vez de `succeeded`.
-- Criado um incidente estruturado, com referência à execução e às regras que
-  falharam. A etapa de intervenção fica `pending`, sem fingir executar agentes.
-- Implementado carregamento transacional dos lotes aprovados em SQLite,
-  com leitura de confirmação e rollback se os dados não corresponderem.
-  Lotes bloqueados não são carregados e não alteram saídas anteriores.
-- Mantidas explícitas as falhas de ingestão e de destino, sem apresentar
-  recuperação ou carregamento como concluídos quando não foram confirmados.
-- Atualizados o guia simples, a arquitetura e as instruções de execução para
-  distinguir o fluxo atual da futura atuação dos agentes.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 20 testes passaram, incluindo
-  transformação, bloqueio, entrada inválida, persistência, falha de destino e
-  rollback após divergência na leitura.
-- `uv lock --check` e `uv build` — concluídos; módulos e dados incluídos no wheel.
-- Execuções reais do CLI com lote local e cenário de qualidade — confirmado
-  que só o lote aprovado ficou gravado em SQLite e que o outro ficou bloqueado
-  com intervenção pendente.
-
-### Próxima fase
-
-Integrar os agentes no ponto pendente para investigar problemas de ingestão
-e solicitar ações controladas, como repetir uma leitura ou reprocessar um
-lote corrigido. Depois de uma ação, repetir as etapas afetadas e o bloco de
-Data Quality antes de permitir o carregamento.
-
-**Ainda não implementados:** agentes, ações corretivas, revalidação após ações,
-retoma e persistência do contexto dos incidentes. Atualmente, SQLite guarda
-apenas os dados aprovados; o contexto do lote bloqueado é devolvido em JSON.
-
-## 2026-11-15 — Modelo multi-agent com sub-agents, tools, MCP e hooks
-
-- Corrigido o desenho dos agentes no [guia](como-funciona.md) e na
-  [proposta](proposta-arquitetura.md): o orquestrador deixa de aparecer como
-  um passo de uma cadeia sequencial e passa a gerir dinamicamente vários
-  sub-agents (qualidade, diagnóstico, remediação e revisor), em paralelo
-  quando faz sentido. Os sub-agents só comunicam com o orquestrador.
-- Acrescentada aos esquemas a camada de tools: tools Python locais, servidor
-  MCP local e hooks antes/depois de cada tool e no fim da execução, com a
-  lista de tools prevista por sub-agent.
-- Alteração apenas documental; o código não mudou.
-
-## 2026-11-15 — Interface Streamlit ao estilo GitHub Actions
-
-### Feito
-
-- O motor passou a publicar eventos de progresso (`stage_started`,
-  `stage_finished` e `log`) através de `run(..., on_event=...)`, sempre pela
-  ordem das etapas. Os eventos também ficam em `events` no resultado. A lógica
-  e os estados da pipeline não mudaram.
-- Erros inesperados na leitura da entrada fecham a etapa em curso como
-  falhada antes de propagar o erro.
-- Criado o módulo `src/data_quality_agent/ui/` e o comando
-  `data-quality-ui`, que só escuta em `localhost`:
-  - barra lateral para escolher o cenário, o destino SQLite e uma pausa visual
-    por etapa, e iniciar a execução;
-  - grafo das seis etapas e logs por etapa, atualizados ao vivo, com a etapa
-    em curso destacada;
-  - lista das execuções da sessão, métricas, regras falhadas, incidente e
-    dados do lote.
-- A lógica de apresentação (`view_model.py`) está separada do Streamlit e é
-  testada diretamente.
-- Adicionada a dependência `streamlit`.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 26 testes passaram, incluindo os
-  eventos ao vivo e a sua ordem, os logs das regras falhadas, o fecho da
-  execução com erro de entrada, o estado intermédio do grafo e um teste da
-  página com `streamlit.testing` (duas execuções e mudança de seleção).
-- Servidor arrancado e verificado no browser: acompanhamento ao vivo, grafo e
-  lista de execuções. Um erro de seleção da execução mais recente, apanhado
-  pelo teste da página, foi corrigido.
-
-### Ainda por fazer
-
-Os passos dos agentes e das tools ainda não aparecem, porque ainda não
-existem. O histórico passou a SQLite no marco seguinte.
-
-## 2026-11-15 — Persistência SQLite, tools, hooks e servidor MCP
-
-### Feito
-
-- **SQLite como fonte de verdade** (`persistence/`): migrações versionadas e
-  repositórios. Cada execução guarda a definição da pipeline (versionada por
-  hash), estado, etapas, eventos ao vivo, lote recebido e transformado,
-  resultado das regras, incidente e, só quando tudo passou, o lote carregado.
-  Uma execução com erro de entrada fica como `failed`. Destinos antigos com
-  `pipeline_output` são aproveitados.
-- `PipelineService` junta o simulador e a persistência; o CLI e a interface
-  usam-no. O histórico da interface passou a vir de SQLite.
-- **Tools de leitura** para os sub-agents, com resultados pequenos e
-  referências de evidência. Nunca revelam o cenário nem os logs que só
-  descrevem a simulação (marcados com `simulation_only` e mostrados na
-  interface com `[simulador]`).
-- **Runbooks** versionados em `src/data_quality_agent/runbooks/`, associados
-  aos tipos de regra, e a tool `find_runbook`.
-- **Catálogo por agente e `ToolGateway`** com hooks antes da tool (allowlist e
-  limite de chamadas) e depois (limite de tamanho e marca de conteúdo não
-  confiável), e auditoria de todas as chamadas em `tool_calls`.
-- **Servidor MCP único** (`data-quality-mcp --agent <nome>`, stdio), que só
-  anuncia as tools do agente e usa o mesmo gateway.
-- `context.incident_brief`: resumo inicial curto para o orquestrador.
-- Adicionada a dependência `fastmcp-slim[server]`.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 35 testes passaram, incluindo a
-  reconstrução exata de execuções a partir de SQLite, a migração de um destino
-  antigo, a ausência do cenário nos resultados das tools, os bloqueios e a
-  auditoria do gateway, as tools por agente via MCP e o histórico da interface
-  numa nova sessão.
-- Servidor MCP testado por stdio real com o agente `quality`.
-- `uv lock --check` e `uv build` confirmados; os runbooks são incluídos no
-  pacote.
-
-### Ainda por fazer
-
-Agentes PydanticAI, ações e aprovações, hook de fim de execução, revalidação,
-retoma, memória e bloqueio por hash das descrições das tools.
-
-## 2026-11-15 — Duas bases de dados: local e plataforma da origem via MCP
-
-### Feito
-
-- O servidor MCP passou a representar a **plataforma da equipa que produz as
-  encomendas**, um sistema que não controlamos. Tem o seu próprio SQLite
-  (`mcp/data/orders_platform.sqlite3`), já incluído no projeto e gerado a
-  partir de `platform.sql`, que o servidor abre só para leitura (`mode=ro`).
-  Contém o contrato do dataset, alterações de esquema anunciadas, estado e
-  janelas de manutenção da origem, incidentes da equipa de origem e o cadastro
-  de clientes. Os dados dão pistas para os cenários sem revelar a resposta, e
-  um incidente inclui um comentário a pedir para ignorar as verificações, para
-  testar os guardrails.
-- 5 tools MCP: `get_dataset_contract`, `list_schema_changes`,
-  `get_source_status`, `list_upstream_incidents` e `lookup_customers`. O
-  servidor deixou de ter `--agent`: anuncia todas as tools, e o nosso catálogo
-  decide que agente usa cada uma.
-- As 11 tools da base local passaram a ser **locais** (no mesmo processo).
-- O catálogo indica a origem de cada tool (`local` ou `mcp`). O gateway ficou
-  assíncrono e encaminha para a tool local ou para o cliente MCP, com os
-  mesmos hooks e a mesma auditoria.
-- **Fixação das tools MCP** (sessão 03): `tools/mcp_lock.json` guarda o hash
-  do nome, descrição e parâmetros de cada tool revista. Uma tool nova ou
-  alterada é bloqueada pelo hook antes da tool. Novo comando
-  `data-quality-mcp-lock`.
-- Migração 2: `tool_calls.source`; as chamadas MCP ficam associadas à
-  execução investigada.
-- A definição da pipeline indica a origem (`source_system`,
-  `source_dataset`), devolvida pelas tools locais.
-- Só o texto livre da origem (`list_schema_changes`,
-  `list_upstream_incidents`) é marcado como não confiável. `get_run_logs` e
-  `find_runbook` deixaram de ser marcados: os logs são gerados pela nossa
-  pipeline e os runbooks são procedimentos nossos e revistos.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 39 testes passaram, incluindo as
-  tools MCP através do gateway com auditoria `mcp`, os erros da plataforma, o
-  bloqueio de tools com descrição alterada ou não revista, o lock igual ao
-  servidor, o ficheiro da plataforma igual ao `platform.sql` e a recusa de
-  escritas pelo SQLite.
-- Ligação real por stdio com `data-quality-mcp-lock`: as 5 tools fixadas.
-- `uv build`: o ficheiro da plataforma, o `platform.sql` e o lock são
-  incluídos no pacote.
-
-### Ainda por fazer
-
-Agentes PydanticAI, ações e aprovações (como tools locais), hook de fim de
-execução, revalidação, retoma e memória.
-
-## 2026-11-15 — Destino separado: três bases de dados
-
-### Feito
-
-- Os dados aprovados passaram para um ficheiro próprio, o destino
-  `runs/warehouse.sqlite3` (tabela `pipeline_output`), como um data warehouse
-  separado do sistema que controla a pipeline.
-- A base de controlo `runs/pipelines.sqlite3` fica só com execuções, logs,
-  lotes, findings, incidentes e auditoria. A migração 3 retira dela a tabela
-  `pipeline_output`.
-- Cada execução guarda em `pipeline_runs.destination` o caminho do destino; o
-  histórico, a interface e `get_delivery_status` leem daí os registos
-  entregues, sem criar o ficheiro se ele não existir.
-- Novo argumento `--warehouse` no CLI; por omissão o destino fica ao lado da
-  base de controlo. Um ficheiro de destino antigo continua a funcionar.
-- Bases: destino (dados aprovados), controlo (histórico) e plataforma da
-  origem via MCP (só leitura).
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 41 testes passaram, incluindo os
-  dados aprovados só no destino, a base de controlo sem `pipeline_output`,
-  um ficheiro de destino antigo que mantém os dados e a migração de uma base
-  de controlo antiga.
-- Execução pelo CLI: a base de controlo com o histórico e o destino com os 5
-  registos aprovados.
-
-### Ainda por fazer
-
-Agentes PydanticAI, ações e aprovações (como tools locais), hook de fim de
-execução, revalidação, retoma e memória.
-
-## 2026-11-15 — Regras gerais e regras por pipeline
-
-### Feito
-
-- As regras continuam locais (não vêm do MCP; o MCP tem o contrato da origem).
-- Nova biblioteca de regras gerais `simulator/rules/general.json`, aplicada a
-  todas as pipelines: `expected-schema`, `minimum-volume` e `freshness`. São
-  só regras do lote inteiro, porque as de campos dependem de cada pipeline.
-- A definição da pipeline passa a ter `general_rules` (ajustar limite ou
-  severidade, ou desativar, sempre com motivo) e `rules` (regras próprias).
-  `orders_daily` ajusta o volume mínimo para 4 e a frescura para 60 min.
-- `load_pipeline` junta as regras gerais ajustadas e as próprias; cada regra
-  indica a origem e o motivo do ajuste, e as gerais desativadas ficam
-  registadas. `list_quality_rules` devolve essa informação.
-- Ids renomeados: `schema-v1` → `expected-schema`, `freshness-60m` →
-  `freshness` (o limite deixou de fazer parte do nome).
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q` — 47 testes passaram, incluindo a
-  junção das regras, a desativação com motivo e a recusa de ajustes
-  inválidos.
-
-### Ainda por fazer
-
-Agentes PydanticAI, ações e aprovações (como tools locais), hook de fim de
-execução, revalidação, retoma e memória.
-
-## 2026-11-15 — Organização dos módulos
-
-### Feito
-
-- Separados do motor do simulador o registo de eventos e a preparação de dados
-  e falhas dos cenários.
-- Separados do repositório de execuções a auditoria de tools e os modelos
-  devolvidos pela persistência, mantendo os imports anteriores disponíveis.
-- Separada a apresentação Streamlit da ligação entre interface e serviço.
-- Documentada a organização no README, sem alterar o fluxo da pipeline.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q -p no:cacheprovider` — 47 testes
-  passaram, incluindo a interface, persistência, simulador e MCP.
-
-## 2026-11-15 — Agentes PydanticAI e correções no mesmo incidente
-
-### Feito
-
-- Implementada a equipa com orquestrador e especialistas de qualidade,
-  diagnóstico, remediação e revisão. O orquestrador só delega; as consultas
-  dos especialistas passam pelo catálogo e pelo gateway.
-- As tools MCP chegam aos agentes com as descrições em texto e os esquemas
-  aprovados. Foram acrescentadas referências de auditoria `tool_ref`.
-- Outputs estruturados Pydantic, validação de referências observadas e
-  confirmação determinística antes de aceitar uma resolução pelo modelo.
-  Há limites de pedidos, chamadas, delegações e tempo de execução.
-- Configuração OpenAI igual à do curso. Os agentes são opcionais no frontend
-  e no CLI (`--agents`), sem credenciais nos ficheiros versionados.
-- Migração 4: incidentes estáveis, tentativas de correção, investigações e
-  passos dos agentes. Incidentes anteriores recebem uma associação inicial.
-- O frontend aceita texto ou ficheiro JSON corrigido, com motivo e limite
-  de 1 MB. Cada tentativa preserva o incidente e as regras originais, sem
-  repetir as falhas sintéticas do cenário.
-- Correções inválidas mantêm o incidente aberto. Só os lotes aprovados pelo
-  gate são entregues; não é permitida uma segunda entrega do mesmo lote já
-  carregado. A investigação/verificação pode ser repetida se tiver falhado.
-- Os registos afetados são marcados como dados não confiáveis. Os logs e os
-  runbooks mantêm o tratamento anterior.
-- A interface apresenta conclusões, passos dos agentes e histórico das
-  tentativas. Ajustada a duração de etapas quando uma investigação é reiniciada.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q -p no:cacheprovider` — 64 testes
-  passaram. Chamadas a modelos externos estão proibidas na suite; os testes
-  dos agentes usam `FunctionModel`.
-- Verificadas descrições/esquemas recebidos pelo modelo, delegação, rejeição
-  de evidências inventadas e de resolução sem recuperação, correções
-  sucessivas no frontend, regras/destino originais e migração de incidentes antigos.
-- `uv lock --check`, compilação dos módulos e `uv build` — concluídos.
-  Confirmados os novos módulos e os dados incluídos no wheel.
-
-### Ainda por fazer
-
-Ações autónomas controladas, permissões e aprovações humanas, retoma de
-processos interrompidos, memória, filtro de dados pessoais e avaliação dos
-modelos reais com o conjunto de dados maior previsto para o final.
-
-## 2026-11-15 — Harness evidente, ações automáticas e agentes sem registos
-
-### O que foi feito
-
-- O pacote `agents/` deu lugar a `harness/`, organizado como os
-  `starter/harness.py` dos exercícios: um ficheiro por agente
-  (`orchestrator.py`, `quality.py`, `diagnosis.py`, `remediation.py`,
-  `reviewer.py`) com `INSTRUCTIONS`, `TOOLS` e as verificações do output, mais
-  `specialists.py`, `hooks.py`, `policies.py`, `model.py` e `team.py` (que
-  apenas liga as peças). O catálogo lê as permissões das listas `TOOLS`.
-- Os hooks antes/depois de cada tool passaram do gateway para
-  `harness/hooks.py`; o gateway continua a ser o único caminho e a auditar
-  tudo.
-- **Os agentes nunca recebem registos do lote.** Removida a tool
-  `get_affected_records` e as referências `record:`; os agentes trabalham com
-  regras, contagens, posições de linhas, perfis, logs e a plataforma da origem.
-  `lookup_customers` (MCP) deixou de ser atribuída a qualquer agente.
-- Duas ações automáticas para o agente de remediação, com política verificada
-  em código (`harness/policies.py`) e ativada por pipeline no bloco
-  `remediation` da definição:
-  - `retry_ingestion`: só para `pipeline_failure`, se a plataforma MCP reporta a
-    origem disponível (lido pelo código) e dentro de `max_automatic_retries` (2).
-  - `quarantine_failed_records`: só com regras ao nível da linha e até
-    `max_quarantine_fraction` (5 %); os restantes registos passam de novo por
-    todas as regras.
-- Cada ação cria uma nova tentativa do mesmo incidente; a equipa passa a
-  trabalhar sobre ela e o revisor verifica-a. Ações recusadas ficam no audit
-  como `blocked`, com o motivo.
-- Migração 5: `incident_actions` (com índice único por tentativa e ação) e
-  `quarantined_records`. O frontend mostra as ações e os registos em
-  quarentena, só para revisão humana.
-- Dataset com 40 encomendas; volume mínimo de 30; novo cenário
-  `few_invalid_records.json` (2 em 40); `late_and_low_volume.json` com 25.
-  Runbooks atualizados para a versão 2.
-
-### Validação
-
-- `uv run --locked --extra dev pytest -q -p no:cacheprovider`: 72 testes
-  passaram. Novos testes cobrem o retry com revisão, a quarentena com 38
-  entregues e 2 retidos, as recusas (origem `down`, demasiados registos,
-  regras do lote, segunda execução, fora de uma investigação) e que nenhum
-  resultado de tool enviado ao modelo contém identificadores de registos.
-- `uv lock --check`, compilação dos módulos e `uv build`: concluídos.
-
-### Ajuste à persistência da quarentena
-
-- Migração 6 renomeia `quarantined_records` para `failed_records`, preservando
-  as linhas já guardadas, e acrescenta o estado (`held`, `released` ou
-  `discarded`), que começa em `held`.
-- A tabela continua na base de controlo `pipelines.sqlite3`, separada do
-  warehouse. A interface mostra o estado junto às linhas para revisão humana.
-
-### Aprovações, retoma, memória e filtro de dados pessoais
-
-- Migração 7 acrescenta pedidos de decisão para libertar/descartar linhas
-  falhadas, e memória por pipeline com proveniência de tool e validade.
-- A UI exige solicitante e decisor diferentes. A execução da decisão volta a
-  verificar em código que a linha continua `held`; a aprovação não grava dados
-  no warehouse. Há checkbox de confirmação, mas não autenticação real.
-- Alterações de regra aprovadas estão limitadas aos thresholds gerais de volume
-  (1–1000) e freshness (0–1440 min); ficam versionadas e só afetam runs futuros.
-- Ações persistem um `execution_run_id` determinístico. A UI pode retomar
-  ações interrompidas após 10 minutos sem sessão ativa; execuções parciais
-  reutilizam a mesma chave e limpam a entrega parcial antes do replay.
-- As tools oferecem memória ativa ao contexto dos especialistas; o diagnóstico
-  só pode guardar notas concisas ligadas a uma chamada bem-sucedida e com
-  validade de 1–365 dias.
-- O hook pós-tool filtra e-mails, telefones e NIFs reconhecidos antes de os
-  resultados chegarem aos agentes.
-
-### Ainda por fazer
-
-Autenticação real de solicitantes/aprovadores, comparação ampla de versões de
-modelos, avaliação semântica do diagnóstico, suporte a outros tipos de
-alteração de regras e validação mais ampla do filtro de dados pessoais.
-
-## 2026-11-15 — Harness de avaliação
-
-### Feito
-
-- Criado `evaluation/` com seis casos versionados que verificam estado da
-  pipeline e de qualidade, achados requeridos e quantidade de dados entregues.
-- `data-quality-eval` executa os casos sem API por omissão; `--agents` acrescenta
-  verificações do estado do incidente, dos papéis delegados, das ações e da
-  entrega final. `--scenario` filtra casos e o relatório JSON pode ser guardado.
-- Cada caso usa SQLite isolado; `--workdir` conserva as bases para inspeção.
-- A avaliação verifica contratos e trajetórias estruturadas, mas ainda não
-  atribui uma pontuação semântica ao texto livre do diagnóstico.
-
-### Validação
-
-- Testes determinísticos e execução integrada com um modelo scripted — passaram.
-
-## 2026-11-15 — Data Quality Studio e observabilidade
-
-### Feito
-
-- UI reorganizada em Execuções, Avaliação e Observabilidade, com filtros de
-  histórico, separadores por função e exportação de dados/logs/relatórios.
-- Execuções aceitam JSON próprio por upload ou texto (até 1 MB), sem injetar
-  falhas de exemplo. Correções, aprovações, quarentena, investigações e retoma
-  continuam a passar pelos serviços e políticas existentes.
-- Migração 9 guarda metadados de cada pedido ao modelo, incluindo tentativas
-  de validação, falhas e mudanças de tentativa do incidente: modelo/fornecedor,
-  agente, tokens input/output reportados e latência. Não existem custos monetários.
-- Métricas p50/p95 e contagens de erros/bloqueios, histórico de investigações
-  e consulta de memória com proveniência/validade; valores desconhecidos não
-  são apresentados como consumo zero.
-- Avaliações podem ser executadas pela UI, guardam o relatório na base de
-  controlo e preservam SQLite isolado por caso para consulta posterior dos
-  logs e das ações. Os relatórios incluem telemetria mesmo sem esses ficheiros.
-
-### Validação
-
-- 97 testes passaram, incluindo consumo exato por pedido sem duplicação entre
-  tentativas, falhas com tokens desconhecidos, aprovações, correções, lotes
-  próprios, histórico de avaliações e consulta de execuções sem resultado final.
-- Validação em Edge headless: execução e avaliação pela UI, métricas com
-  modelo simulado, upload JSON real, pesquisa/exportação de logs e viewport móvel.
-  O upload e a submissão são agrupados num formulário para evitar uma execução
-  prematura enquanto o ficheiro ainda está a ser carregado.
-- Compilação, verificação do lock e build concluídos; módulos e dados de
-  avaliação confirmados no wheel.
-
-## 2026-11-15 — Limpeza do workspace e UI compacta
-
-### Feito
-
-- Removidos os controlos de pesquisa, estado e limite do histórico, o dropdown
-  de configuração e a pausa visual por etapa. A configuração restante fica
-  diretamente na barra lateral.
-- Cartões de métricas com valores e espaçamento menores, preservando duas
-  linhas no resumo para manter os rótulos legíveis.
-- Botão **Clean** com confirmação e cancelamento: limpa os dados do controlo,
-  entregas do warehouse e dados dos casos de avaliação, incluindo casos sem
-  relatório final. Remove também logs, telemetria, memória e overrides.
-- A UI volta ao estado inicial, mantendo apenas o caminho da base; exemplos,
-  origem MCP e esquemas SQLite são preservados. Falhas de limpeza são explícitas.
-
-### Validação
-
-- 101 testes passaram. Os novos casos verificam limpeza de todas as tabelas,
-  avaliações guardadas e sem relatório final, preservação da origem e dos
-  exemplos, confirmação/cancelamento, erros explícitos e nova execução após reset.
-- Edge headless validou confirmação, cancelamento, limpeza e reinício pela UI.
-  Cartões medidos com cerca de 70 px de altura e valores de 21,6 px, sem corte
-  dos valores em desktop; viewport móvel de 390 px sem overflow horizontal.
-- Compilação e build concluídos.
-
-## 2026-11-15 — Base de controlo fixa na UI
-
-### Feito e validação
-
-- Removido o campo da base de controlo. A UI usa a base predefinida
-  `runs\pipelines.sqlite3`, relativa à pasta de execução; o CLI mantém a sua
-  opção de escolher outra base.
-- O Clean limpa a mesma base predefinida, sem usar caminhos antigos guardados
-  na sessão. Testes isolados confirmaram execução, histórico, limpeza e
-  preservação de outra base; 26 testes passaram.
-- No navegador, uma execução foi gravada nas bases temporárias predefinidas,
-  e o Clean removeu os dados da execução e do warehouse.
-
-## 2026-11-15 — Tentativas automáticas no mesmo fluxo visual
-
-### Feito
-
-- Retry/quarentena deixam de criar entradas adicionais no histórico. A UI
-  agrupa os IDs técnicos pela relação de ação persistida e mantém a seleção
-  na execução principal, incluindo seleções antigas de IDs secundários.
-- O grafo coloca os blocos secundários depois da intervenção do agente.
-  Tentativas encadeadas e ainda sem resultado final continuam no mesmo fluxo.
-- Logs, tokens/agentes e dados/métricas secundários têm secções expansíveis,
-  fechadas por omissão. Observabilidade mantém totais sem dupla contagem.
-- Não foram alteradas as ações, permissões, IDs SQLite ou entregas. Correções
-  manuais continuam independentes; relatórios/passos de uma investigação
-  partilhada mantêm a tentativa onde a sessão começou.
-
-### Validação
-
-- 105 testes passaram, incluindo quarentena com agentes simulados, tentativas
-  encadeadas, em execução e falhadas, seleção antiga e separação da telemetria.
-- Edge headless confirmou uma entrada no histórico, blocos secundários inline,
-  expansão/ocultação/reabertura dos tokens e logs, dados secundários expansíveis
-  e totais de tokens iguais aos persistidos, sem duplicação.
-- Viewport móvel de 390 px sem overflow horizontal. A verificação final usou
-  bases temporárias isoladas e acesso à OpenAI desativado nesse processo.
-- Compilação, build e verificação de whitespace concluídos.
-
-## 2026-11-16 — Orquestração adaptativa com dois especialistas
-
-### Feito
-
-- Quality e Diagnosis combinados em Investigation, com as mesmas tools de
-  consulta e memória; Remediation mantém as ações sujeitas às políticas existentes.
-- O Reviewer deixa de ser agente. A recuperação é confirmada por código:
-  sucesso, qualidade aprovada, ausência de findings e entrega relida igual ao lote
-  aprovado. Uma tentativa já recuperada não requer chamadas ao modelo.
-- Relatórios estruturados indicam decisão, evidência em falta e pergunta de
-  seguimento. O orquestrador encaminha a pergunta para Investigation e devolve a
-  resposta ao Remediation, preservando o contexto da tentativa.
-- Após uma ação sem recuperação, os novos findings exigem nova investigação.
-  Só Remediation tem tools de ação; nenhuma aprovação ou política foi relaxada.
-- Delegações sequenciais, tarefas repetidas bloqueadas e limite de duas delegações
-  sem evidência nova nem mudança de tentativa, além dos limites gerais existentes.
-  IDs de auditoria novos não contam, por si só, como evidência nova. Recusas ficam
-  nos passos e logs, com motivo.
-- Avaliação atualizada para os dois papéis e o evento de verificação em código.
-  O histórico anterior continua legível; não há migração destrutiva de dados.
-
-### Validação
-
-- Testes com modelos locais cobrem seguimento por evidência em falta, recuperação
-  determinística apesar do estado proposto pelo modelo, nova falha após quarentena,
-  bloqueio de repetição e paragem sem progresso.
-- Compilação e build do pacote concluídos; suite completa com 108 testes.
-
-## 2026-11-16 — Confirmação Recovery à saída do orquestrador
-
-### Feito
-
-- A confirmação final passa para o serviço, depois da resposta do orquestrador
-  e antes de guardar o resultado da sessão e atualizar o incidente/UI.
-- O hook `confirm_recovery` relê o resultado da tentativa atual, incluindo os
-  dados do destino. Recusa `resolved` sem prova; se os critérios forem cumpridos,
-  confirma `resolved` sem depender da classificação do modelo.
-- O passo `verification` vem depois da resposta do orquestrador e regista os
-  estados proposto e confirmado, ou o erro explícito de verificação.
-- As verificações intermédias continuam a orientar o ciclo adaptativo, mas não
-  substituem esta confirmação final. Tentativas já recuperadas mantêm o atalho
-  sem chamadas ao modelo e passam pelo mesmo hook de saída.
-
-### Validação
-
-- Testes locais confirmam a ordem dos passos, recusa de falsas resoluções e
-  deteção de perda da entrega entre a resposta do orquestrador e a confirmação.
-- 42 testes relacionados passaram (agentes, avaliação, UI e ações), sem chamadas
-  reais à OpenAI. Compilação e verificação de whitespace concluídas.
-
-## 2026-11-28 — Avaliação, retoma e preparação para repositório independente
-
-### Feito
-
-- Notas da memória podem ser invalidadas por uma pessoa na UI ou por
-  Investigation com referência de evidência da tentativa atual. São excluídas
-  das consultas futuras, mas o histórico guarda a decisão e o motivo; não há
-  validação semântica automática da contradição nem autenticação na UI.
-
-- Os relatórios de Investigation classificam a causa observada e os tipos de
-  incerteza com códigos tipados. A avaliação liga tools citadas às chamadas
-  auditadas e verifica causas, evidência, incerteza e pedidos de ação,
-  incluindo ações bloqueadas.
-- Os seis casos estão divididos em `development` e `held_out`; o CLI permite
-  executar cada conjunto separadamente. A avaliação usa expectativas
-  determinísticas e não um LLM como juiz do texto livre.
-- A retoma usa contexto reconstruído; uma sessão sem ação associada é
-  reiniciada. Há testes de checkpoint e de recuperação após efeito persistido.
-- Retry e quarentena são agendados em segundo plano; a sessão lógica fica em
-  espera e é retomada com o resultado persistido. O limite é de três ações por
-  sessão e a quarentena acumulada respeita a fração do lote inicial. A fila é
-  local ao processo; após reinício, a retoma é manual e usa a mesma chave.
-- A aprovação local ficou explicitamente descrita como autorrelato, sem
-  autenticação ou valor como controlo de acesso.
-- Configurado Ruff para validação local de estilo e erros estáticos. Não foi
-  criada uma workflow do GitHub para este projeto.
-- A proposta arquitetural passou a distinguir objetivo-alvo, estado
-  implementado e trabalho pendente.
-
-### Ainda por fazer
-
-Autenticação real (apenas se o âmbito deixar de ser estritamente local),
-restauro durável do estado completo da equipa, comparação ampla de modelos e
-avaliação da qualidade do texto livre do diagnóstico.
-
-### Validação
-
-- `uv sync --locked --extra dev`, `ruff check src tests`, os 113 testes de
-  `pytest` e `uv build` passaram em Python 3.14.6.
-
-## Próximos registos
-
-Adicionar uma nova secção datada quando um marco for concluído. Atualizar este
-ficheiro e os comandos relevantes no `README.md` nessa altura.
+# Progress log
+
+This document tracks work actually completed on the project by milestone.
+Each entry should record the date, what changed, and how it was validated;
+future plans must be marked as pending, not as existing functionality.
+
+## 2026-11-15 — Project foundation and initial simulator
+
+### Completed
+
+- Created the standalone `projects/agentic-data-quality/` directory, with its
+  own Python and UV configuration (`pyproject.toml`, `uv.lock`, and a local
+  virtual environment).
+- Created the `data_quality_agent` package and a CLI to run scenarios and
+  print structured JSON results.
+- Implemented a deterministic pipeline simulator with synthetic order data.
+  The scenario seed makes record ordering reproducible.
+- Implemented checks for schema, required values, uniqueness, numeric ranges,
+  allowed values, referential integrity, minimum volume, and data freshness.
+- Created scenarios for healthy runs, multiple quality issues, schema changes,
+  delays/low volume, and source unavailability.
+- Separated pipeline-run status from Data Quality status: a pipeline can
+  complete successfully and still produce quality findings; an unavailable
+  source leaves quality checks marked as not run.
+- Documented installation, usage, and tests in `README.md`.
+
+### Validation
+
+- `uv sync --extra dev` — completed.
+- `uv run pytest` — 5 tests passed.
+- `uv lock --check` — completed.
+- `uv build` — built wheel and source distribution; confirmed definition,
+  dataset, and scenario JSON files were included in the wheel.
+- CLI runs of healthy and quality-issue scenarios — expected structured
+  results.
+
+### Still to do
+
+Agents, workflows, SQLite persistence, MCP tools, and the Streamlit UI have
+not yet been implemented. The next planned step is to extend the simulator
+and deterministic harness before integrating agents.
+
+## 2026-11-15 — How-it-works guide
+
+- Created the [how the project works guide](como-funciona.md), with a diagram,
+  an example, and planned phases, distinguishing what exists from what remains
+  to be developed.
+- Added a link to the guide in `README.md`. This was a documentation-only
+  change; it did not alter simulator behavior.
+
+## 2026-11-15 — Ingestion pipeline and agent intervention point
+
+### Completed
+
+- Extended the simulator into a pipeline with explicit stages: JSON
+  ingestion, transformation, deterministic Data Quality checks, agent
+  intervention, revalidation, and loading.
+- Added `--input` for a local batch and `--database` to select the SQLite
+  destination. Existing synthetic data and scenarios remain available.
+- Implemented a simple transformation that normalizes `status` without
+  changing the input file. Results distinguish received, transformed, and
+  loaded data.
+- Extracted the rules into a separate Data Quality stage. Schema validation
+  also detects a column missing from a single record.
+- Intentionally changed the previous behavior: quality problems now leave the
+  pipeline `blocked` rather than `succeeded`.
+- Created a structured incident referencing the run and failed rules. The
+  intervention stage remains `pending`; no agent execution is faked.
+- Implemented transactional loading of approved batches into SQLite, with
+  read-back confirmation and rollback if the data do not match. Blocked
+  batches are not loaded and do not change previous outputs.
+- Kept ingestion and destination failures explicit rather than reporting
+  recovery or loading as complete without confirmation.
+- Updated the introductory guide, architecture, and run instructions to
+  distinguish the current workflow from planned agent behavior.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 20 tests passed, including
+  transformation, blocking, invalid input, persistence, destination failure,
+  and rollback after a read-back mismatch.
+- `uv lock --check` and `uv build` — completed; modules and data included in
+  the wheel.
+- CLI runs with a local batch and quality-issue scenario — confirmed that only
+  the approved batch was written to SQLite and the other remained blocked
+  with intervention pending.
+
+### Next phase
+
+Integrate agents at the pending intervention point to investigate ingestion
+problems and request controlled actions, such as retrying a read or
+reprocessing a corrected batch. After an action, rerun affected stages and
+Data Quality checks before allowing the load.
+
+**Not yet implemented:** agents, corrective actions, revalidation after
+actions, resumption, and persistence of incident context. At this point,
+SQLite stores only approved data; blocked-batch context is returned in JSON.
+
+## 2026-11-15 — Multi-agent model with sub-agents, tools, MCP, and hooks
+
+- Corrected the agent design in the [guide](como-funciona.md) and
+  [proposal](proposta-arquitetura.md): the orchestrator is no longer shown as
+  one step in a sequential chain, but instead dynamically manages multiple
+  sub-agents (quality, diagnosis, remediation, and review), in parallel where
+  appropriate. Sub-agents communicate only with the orchestrator.
+- Added the tool layer to the diagrams: local Python tools, local MCP server,
+  and hooks before/after each tool and at the end of a run, with each
+  sub-agent's planned tool list.
+- Documentation-only change; no code changed.
+
+## 2026-11-15 — GitHub Actions-style Streamlit UI
+
+### Completed
+
+- The engine now publishes progress events (`stage_started`, `stage_finished`,
+  and `log`) through `run(..., on_event=...)`, in stage order. Events are also
+  included in the result's `events`. Pipeline logic and statuses did not
+  change.
+- Unexpected input-read errors now mark the current stage as failed before
+  propagating the error.
+- Created the `src/data_quality_agent/ui/` module and `data-quality-ui`
+  command, which listens only on `localhost`:
+  - sidebar to choose a scenario, SQLite destination, and per-stage visual
+    delay, and to start the run;
+  - live-updating graph of the six stages and per-stage logs, with the current
+    stage highlighted;
+  - list of session runs, metrics, failed rules, incident, and batch data.
+- Presentation logic (`view_model.py`) is separated from Streamlit and tested
+  directly.
+- Added the `streamlit` dependency.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 26 tests passed, including live
+  event ordering, failed-rule logs, closing a run with an input error,
+  intermediate graph status, and a page test with `streamlit.testing` (two
+  runs and selection changes).
+- Started the server and checked it in a browser: live tracking, graph, and
+  run list. Fixed a latest-run selection error caught by the page test.
+
+### Still to do
+
+Agent and tool steps are not yet displayed because they do not exist yet. Run
+history moved to SQLite in the next milestone.
+
+## 2026-11-15 — SQLite persistence, tools, hooks, and MCP server
+
+### Completed
+
+- **SQLite as the source of truth** (`persistence/`): versioned migrations
+  and repositories. Each run stores the pipeline definition (versioned by
+  hash), status, stages, live events, received and transformed batch, rule
+  results, incident, and—only when all checks pass—the loaded batch. A run
+  with an input error is marked `failed`. Existing destinations with
+  `pipeline_output` are reused.
+- `PipelineService` combines the simulator and persistence; the CLI and UI use
+  it. UI history now comes from SQLite.
+- **Read-only tools** for sub-agents, with small results and evidence
+  references. They never reveal the scenario or logs that only describe the
+  simulation (marked `simulation_only` and shown in the UI as `[simulator]`).
+- Version-controlled **runbooks** in `src/data_quality_agent/runbooks/`,
+  associated with rule types, and the `find_runbook` tool.
+- **Per-agent catalog and `ToolGateway`**, with before-tool hooks (allowlist
+  and call limit), after-tool hooks (size limit and untrusted-content marker),
+  and auditing of all calls in `tool_calls`.
+- **Single MCP server** (`data-quality-mcp --agent <name>`, stdio), which
+  advertises only the agent's tools and uses the same gateway.
+- `context.incident_brief`: a short initial summary for the orchestrator.
+- Added the `fastmcp-slim[server]` dependency.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 35 tests passed, including exact
+  run reconstruction from SQLite, migration of an existing destination,
+  absence of scenario details from tool results, gateway blocks and auditing,
+  per-agent tools through MCP, and UI history in a new session.
+- MCP server tested over real stdio with the `quality` agent.
+- `uv lock --check` and `uv build` confirmed; runbooks are included in the
+  package.
+
+### Still to do
+
+PydanticAI agents, actions and approvals, end-of-run hook, revalidation,
+resumption, memory, and hash-based blocking of tool descriptions.
+
+## 2026-11-15 — Two databases: local and source platform via MCP
+
+### Completed
+
+- The MCP server now represents the **platform of the team that produces the
+  orders**, a system we do not control. It has its own SQLite database
+  (`mcp/data/orders_platform.sqlite3`), bundled with the project and generated
+  from `platform.sql`, which the server opens read-only (`mode=ro`). It
+  contains the dataset contract, announced schema changes, source status and
+  maintenance windows, source-team incidents, and customer registry. The data
+  provide clues for scenarios without revealing the answer; one incident has a
+  comment asking to ignore the checks, to test the guardrails.
+- Added 5 MCP tools: `get_dataset_contract`, `list_schema_changes`,
+  `get_source_status`, `list_upstream_incidents`, and `lookup_customers`. The
+  server no longer has `--agent`: it advertises all tools, and our catalog
+  determines which agent uses each one.
+- The 11 tools for the local database are now **local** (in the same process).
+- The catalog identifies each tool's source (`local` or `mcp`). The gateway
+  became asynchronous and routes to either the local tool or MCP client, using
+  the same hooks and audit.
+- **MCP tool pinning** (session 03): `tools/mcp_lock.json` stores the hash of
+  each reviewed tool's name, description, and parameters. A new or changed
+  tool is blocked by the before-tool hook. Added the `data-quality-mcp-lock`
+  command.
+- Migration 2: `tool_calls.source`; MCP calls are associated with the
+  investigated run.
+- The pipeline definition identifies its source (`source_system`,
+  `source_dataset`), returned by local tools.
+- Only source free-form text (`list_schema_changes`,
+  `list_upstream_incidents`) is marked untrusted. `get_run_logs` and
+  `find_runbook` are no longer marked: logs are generated by our pipeline and
+  runbooks are our own reviewed procedures.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 39 tests passed, including MCP
+  tools through the gateway with `mcp` audit source, platform errors, blocking
+  tools with changed or unreviewed descriptions, lock matching the server,
+  platform database matching `platform.sql`, and rejection of SQLite writes.
+- Real stdio connection using `data-quality-mcp-lock`: all 5 tools pinned.
+- `uv build`: the platform database, `platform.sql`, and lock are included in
+  the package.
+
+### Still to do
+
+PydanticAI agents, actions and approvals (as local tools), end-of-run hook,
+revalidation, resumption, and memory.
+
+## 2026-11-15 — Separate destination: three databases
+
+### Completed
+
+- Approved data moved to a separate file, the `runs/warehouse.sqlite3`
+  destination (`pipeline_output` table), like a data warehouse separate from
+  the pipeline control system.
+- The `runs/pipelines.sqlite3` control database now contains only runs, logs,
+  batches, findings, incidents, and audit records. Migration 3 removes the
+  `pipeline_output` table from it.
+- Each run stores its destination path in `pipeline_runs.destination`;
+  history, the UI, and `get_delivery_status` read delivered records from that
+  path without creating the file if it does not exist.
+- Added the CLI's `--warehouse` argument; by default the destination is next
+  to the control database. Existing destination files continue to work.
+- Databases: destination (approved data), control (history), and the
+  read-only source platform via MCP.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 41 tests passed, including checks
+  that approved data exist only in the destination, the control database lacks
+  `pipeline_output`, an existing destination file retains its data, and an
+  older control database migrates.
+- CLI run: the control database contains history and the destination contains
+  the 5 approved records.
+
+### Still to do
+
+PydanticAI agents, actions and approvals (as local tools), end-of-run hook,
+revalidation, resumption, and memory.
+
+## 2026-11-15 — General and pipeline-specific rules
+
+### Completed
+
+- Rules remain local (they do not come from MCP; MCP has the source contract).
+- Added the general rule library `simulator/rules/general.json`, applied to
+  all pipelines: `expected-schema`, `minimum-volume`, and `freshness`. These
+  check the whole batch because field-level rules depend on each pipeline.
+- Pipeline definitions now have `general_rules` (adjust the threshold or
+  severity, or disable a rule, always with a reason) and `rules` (pipeline-
+  specific rules). `orders_daily` sets the minimum volume to 4 and freshness
+  to 60 min.
+- `load_pipeline` combines the adjusted general and pipeline-specific rules;
+  each rule records its source and override reason, and disabled general rules
+  are retained. `list_quality_rules` returns this information.
+- Renamed IDs: `schema-v1` → `expected-schema`, `freshness-60m` →
+  `freshness` (the threshold is no longer part of the name).
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q` — 47 tests passed, including rule
+  combination, disabling with a reason, and rejection of invalid overrides.
+
+### Still to do
+
+PydanticAI agents, actions and approvals (as local tools), end-of-run hook,
+revalidation, resumption, and memory.
+
+## 2026-11-15 — Module organization
+
+### Completed
+
+- Separated event recording and scenario data/failure preparation from the
+  simulator engine.
+- Separated tool auditing and persistence-return models from the run
+  repository, while keeping previous imports available.
+- Separated Streamlit presentation from the connection between the UI and
+  service.
+- Documented the organization in the README without changing pipeline flow.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q -p no:cacheprovider` — 47 tests
+  passed, including UI, persistence, simulator, and MCP.
+
+## 2026-11-15 — PydanticAI agents and corrections within the same incident
+
+### Completed
+
+- Implemented the team with an orchestrator and specialists for quality,
+  diagnosis, remediation, and review. The orchestrator only delegates;
+  specialist queries go through the catalog and gateway.
+- MCP tools are provided to agents with their approved text descriptions and
+  schemas. Added `tool_ref` audit references.
+- Added structured Pydantic outputs, validation of observed references, and
+  deterministic confirmation before accepting a model-proposed resolution.
+  Limits apply to requests, calls, delegations, and execution time.
+- Added the course's OpenAI configuration. Agents are optional in the
+  frontend and CLI (`--agents`), with no credentials in version-controlled
+  files.
+- Migration 4: stable incidents, correction attempts, investigations, and
+  agent steps. Existing incidents receive an initial association.
+- The frontend accepts corrected JSON as text or file, with a reason and a
+  1 MB limit. Each attempt preserves the incident and original rules, without
+  reinjecting scenario failures.
+- Invalid corrections keep the incident open. Only batches approved by the
+  gate are delivered; the same already-loaded batch cannot be delivered again.
+  Investigation/verification can be repeated if it failed.
+- Affected records are marked as untrusted data. Logs and runbooks retain their
+  previous handling.
+- The UI displays conclusions, agent steps, and attempt history. Adjusted
+  stage duration when an investigation is restarted.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q -p no:cacheprovider` — 64 tests
+  passed. External model calls are prohibited in the suite; agent tests use
+  `FunctionModel`.
+- Verified descriptions/schemas received by the model, delegation, rejection
+  of invented evidence and resolution without recovery, successive frontend
+  corrections, original rules/destination, and migration of existing incidents.
+- `uv lock --check`, module compilation, and `uv build` — completed.
+  Confirmed new modules and data were included in the wheel.
+
+### Still to do
+
+Controlled autonomous actions, permissions and human approvals, resumption of
+interrupted processes, memory, personal-data filtering, and evaluation of real
+models with the larger dataset planned for later.
+
+## 2026-11-15 — Explicit harness, automatic actions, and agents without records
+
+### Completed
+
+- Replaced the `agents/` package with `harness/`, organized like the exercise
+  `starter/harness.py` files: one file per agent (`orchestrator.py`,
+  `quality.py`, `diagnosis.py`, `remediation.py`, `reviewer.py`) with
+  `INSTRUCTIONS`, `TOOLS`, and output checks, plus `specialists.py`,
+  `hooks.py`, `policies.py`, `model.py`, and `team.py` (which only wires the
+  components together). The catalog reads permissions from the `TOOLS` lists.
+- Moved the before/after-tool hooks from the gateway to `harness/hooks.py`;
+  the gateway remains the only route and audits everything.
+- **Agents never receive batch records.** Removed the `get_affected_records`
+  tool and `record:` references; agents work with rules, counts, row
+  positions, profiles, logs, and the source platform. `lookup_customers` (MCP)
+  is no longer assigned to any agent.
+- Added two automatic actions for the remediation agent, with policy checked
+  in code (`harness/policies.py`) and enabled per pipeline in the definition's
+  `remediation` block:
+  - `retry_ingestion`: only for `pipeline_failure`, if the MCP platform reports
+    the source available (read by code), and within `max_automatic_retries` (2).
+  - `quarantine_failed_records`: only for row-level rules and up to
+    `max_quarantine_fraction` (5%); all remaining records are checked against
+    every rule again.
+- Each action creates a new attempt for the same incident; the team works on
+  that attempt and the reviewer verifies it. Rejected actions are recorded in
+  the audit as `blocked`, with the reason.
+- Migration 5: `incident_actions` (with a unique index per attempt/action) and
+  `quarantined_records`. The frontend shows actions and quarantined records
+  for human review only.
+- Dataset with 40 orders; minimum volume 30; added scenario
+  `few_invalid_records.json` (2 out of 40); `late_and_low_volume.json` has 25.
+  Updated runbooks to version 2.
+
+### Validation
+
+- `uv run --locked --extra dev pytest -q -p no:cacheprovider`: 72 tests passed.
+  New tests cover retry with review, quarantine with 38 delivered and 2 held,
+  rejections (source `down`, too many records, batch-level rules, second
+  execution, outside an investigation), and the absence of record identifiers
+  from tool results sent to the model.
+- `uv lock --check`, module compilation, and `uv build`: completed.
+
+### Quarantine persistence adjustment
+
+- Migration 6 renames `quarantined_records` to `failed_records`, preserving
+  stored rows, and adds a status (`held`, `released`, or `discarded`), initially
+  `held`.
+- The table remains in the `pipelines.sqlite3` control database, separate from
+  the warehouse. The UI shows the status next to rows for human review.
+
+### Approvals, resume, memory, and personal-data filter
+
+- Migration 7 adds decision requests for releasing/discarding failed rows and
+  per-pipeline memory with tool provenance and expiration.
+- The UI requires different requester and decision-maker names. When applying
+  a decision, code rechecks that the row is still `held`; approval does not
+  write data to the warehouse. There is a confirmation checkbox, but no real
+  authentication.
+- Approved rule changes are limited to general volume thresholds (1–1000) and
+  freshness (0–1440 min); they are versioned and affect future runs only.
+- Actions persist a deterministic `execution_run_id`. The UI can resume
+  interrupted actions after 10 minutes without an active session; partial runs
+  reuse the same key and clear partial delivery before replay.
+- Tools provide active memory to specialist context; diagnosis can store only
+  concise notes linked to a successful call and with an expiration of 1–365
+  days.
+- The after-tool hook filters recognized email addresses, phone numbers, and
+  NIFs before results reach agents.
+
+### Still to do
+
+Real requester/approver authentication, broad comparison of model versions,
+semantic evaluation of diagnosis, support for other kinds of rule changes, and
+broader validation of the personal-data filter.
+
+## 2026-11-15 — Evaluation harness
+
+### Completed
+
+- Created `evaluation/` with six version-controlled cases that check pipeline
+  and quality statuses, required findings, and delivered record counts.
+- `data-quality-eval` runs cases without an API by default; `--agents` adds
+  checks for incident status, delegated roles, actions, and final delivery.
+  `--scenario` filters cases, and the JSON report can be saved.
+- Each case uses isolated SQLite; `--workdir` preserves databases for
+  inspection.
+- Evaluation checks contracts and structured trajectories, but does not yet
+  assign a semantic score to free-form diagnosis text.
+
+### Validation
+
+- Deterministic tests and integrated run with a scripted model — passed.
+
+## 2026-11-15 — Data Quality Studio and observability
+
+### Completed
+
+- Reorganized the UI into Runs, Evaluations, and Observability, with history
+  filters, function-specific tabs, and export of data/logs/reports.
+- Runs accept custom JSON by upload or pasted text (up to 1 MB), without
+  injecting example failures. Corrections, approvals, quarantine,
+  investigations, and resume continue through existing services and policies.
+- Migration 9 stores metadata for each model request, including validation
+  retries, failures, and incident-attempt changes: model/provider, agent,
+  reported input/output tokens, and latency. Monetary costs are not calculated.
+- Added p50/p95 metrics and error/block counts, investigation history, and
+  memory lookup with provenance/expiration; unknown values are not shown as
+  zero usage.
+- Evaluations can run in the UI, save reports in the control database, and
+  preserve isolated SQLite databases per case for later log/action review.
+  Reports include telemetry even if those files are not retained.
+
+### Validation
+
+- 97 tests passed, including exact per-request usage without duplication
+  across attempts, failures with unknown tokens, approvals, corrections,
+  custom batches, evaluation history, and querying runs without a final result.
+- Validated in headless Edge: UI run and evaluation, metrics with a simulated
+  model, real JSON upload, log search/export, and mobile viewport. Upload and
+  submission were grouped in one form to prevent an early run while the file
+  is still uploading.
+- Compilation, lock verification, and build completed; evaluation modules and
+  data confirmed in the wheel.
+
+## 2026-11-15 — Workspace cleanup and compact UI
+
+### Completed
+
+- Removed history search/status/limit controls, the configuration dropdown,
+  and the per-stage visual delay. Remaining configuration is directly in the
+  sidebar.
+- Reduced metric-card values and spacing while preserving two summary lines
+  so labels remain readable.
+- Added a **Clean** button with confirmation and cancel: it clears control
+  data, warehouse deliveries, and evaluation case data, including cases with
+  no final report. It also removes logs, telemetry, memory, and overrides.
+- The UI returns to its initial state, retaining only the database path;
+  examples, MCP source, and SQLite schemas are preserved. Cleanup failures are
+  explicit.
+
+### Validation
+
+- 101 tests passed. New cases verify cleanup of all tables, saved evaluations
+  and those without final reports, preservation of source and examples,
+  confirmation/cancel, explicit errors, and a new run after reset.
+- Headless Edge validated confirmation, cancel, cleanup, and UI restart.
+  Cards measured about 70 px high with 21.6 px values, without clipping on
+  desktop; the 390 px mobile viewport had no horizontal overflow.
+- Compilation and build completed.
+
+## 2026-11-15 — Fixed control database in the UI
+
+### Completed and validated
+
+- Removed the control-database field. The UI uses the default
+  `runs\pipelines.sqlite3`, relative to the working directory; the CLI still
+  allows selecting another database.
+- Clean clears the same default database without using old paths saved in the
+  session. Isolated tests confirmed runs, history, cleanup, and preservation of
+  another database; 26 tests passed.
+- In the browser, a run was stored in the default temporary databases, and
+  Clean removed the run and warehouse data.
+
+## 2026-11-15 — Automatic attempts in the same visual workflow
+
+### Completed
+
+- Retry/quarantine attempts no longer create additional history entries. The
+  UI groups technical IDs by their persisted action relationship and keeps the
+  main run selected, including when an old secondary ID was selected.
+- The graph places secondary blocks after agent intervention. Chained
+  attempts, including those without a final result, remain in the same
+  workflow.
+- Logs, agent/token details, and secondary data/metrics have expandable
+  sections, collapsed by default. Observability retains totals without double
+  counting.
+- Actions, permissions, SQLite IDs, and deliveries were not changed. Manual
+  corrections remain separate; reports/steps from a shared investigation
+  remain associated with the attempt where its session began.
+
+### Validation
+
+- 105 tests passed, including quarantine with simulated agents, chained,
+  active, and failed attempts, old selections, and telemetry separation.
+- Headless Edge confirmed one history entry, inline secondary blocks,
+  expand/collapse/reopen for tokens and logs, expandable secondary data, and
+  token totals matching persisted totals without duplication.
+- No horizontal overflow at a 390 px mobile viewport. Final verification used
+  isolated temporary databases and disabled OpenAI access in that process.
+- Compilation, build, and whitespace checks completed.
+
+## 2026-11-16 — Adaptive orchestration with two specialists
+
+### Completed
+
+- Combined Quality and Diagnosis as Investigation, with the same query and
+  memory tools; Remediation retains actions under the existing policies.
+- Reviewer is no longer an agent. Code confirms recovery: success, passing
+  quality, no findings, and delivered data read back identical to the approved
+  batch. An already recovered attempt requires no model calls.
+- Structured reports identify the decision, missing evidence, and follow-up
+  question. The orchestrator routes the question to Investigation and returns
+  the answer to Remediation, preserving attempt context.
+- After an action without recovery, new findings require another
+  investigation. Only Remediation has action tools; no approval or policy was
+  relaxed.
+- Delegations are sequential, repeated tasks are blocked, and no-progress
+  delegations are limited to two without new evidence or attempt change, in
+  addition to existing general limits. New audit IDs alone do not count as new
+  evidence. Rejections are recorded in steps and logs with reasons.
+- Updated evaluation for the two roles and code-verification event. Existing
+  history remains readable; no destructive data migration was needed.
+
+### Validation
+
+- Tests with local models cover missing-evidence follow-up, deterministic
+  recovery despite the model's proposed status, new failure after quarantine,
+  repeat blocking, and stopping without progress.
+- Package compilation and build completed; full suite had 108 tests.
+
+## 2026-11-16 — Recovery confirmation after orchestrator returns
+
+### Completed
+
+- Moved final confirmation into the service, after the orchestrator response
+  and before saving the session result and updating the incident/UI.
+- The `confirm_recovery` hook rereads the current attempt result, including
+  destination data. It rejects `resolved` without proof; if criteria are met,
+  it confirms `resolved` without relying on the model's classification.
+- The `verification` step follows the orchestrator response and records the
+  proposed and confirmed statuses, or an explicit verification error.
+- Intermediate checks still guide the adaptive cycle, but do not replace this
+  final confirmation. Already recovered attempts keep the no-model-call
+  shortcut and use the same exit hook.
+
+### Validation
+
+- Local tests confirm step ordering, rejection of false resolutions, and
+  detection of lost delivery between the orchestrator response and
+  confirmation.
+- 42 related tests passed (agents, evaluation, UI, and actions), without real
+  OpenAI calls. Compilation and whitespace checks completed.
+
+## 2026-11-28 — Evaluation, resume, and preparation for an independent repository
+
+### Completed
+
+- Memory notes can be invalidated by a person in the UI or by Investigation,
+  with an evidence reference from the current attempt. They are excluded from
+  future queries, but history retains the decision and reason; there is no
+  automatic semantic validation of the contradiction and no UI authentication.
+
+- Investigation reports classify observed causes and uncertainty types with
+  typed codes. Evaluation connects cited tools to audited calls and checks
+  causes, evidence, uncertainty, and action requests, including blocked
+  actions.
+- The six cases are split into `development` and `held_out`; the CLI can run
+  each set separately. Evaluation uses deterministic expectations rather than
+  an LLM as judge of free-form text.
+- Resume uses reconstructed context; a session without an associated action
+  restarts. Added tests for checkpoints and recovery after a persisted effect.
+- Retry and quarantine are scheduled in the background; the logical session
+  waits and resumes with the persisted result. The limit is three actions per
+  session, and accumulated quarantine stays within the initial batch fraction.
+  The queue is local to the process; after restart, resume is manual and uses
+  the same key.
+- Local approval is explicitly documented as self-reported, without
+  authentication or value as access control.
+- Configured Ruff for local style and static-error checks. No GitHub workflow
+  was created for this project.
+- Updated the architecture proposal to distinguish the target, implemented
+  status, and pending work.
+
+### Still to do
+
+Real authentication (only if the scope stops being strictly local), durable
+restoration of full team state, broader model comparison, and evaluation of
+free-form diagnosis quality.
+
+### Validation
+
+- `uv sync --locked --extra dev`, `ruff check src tests`, all 113 `pytest`
+  tests, and `uv build` passed on Python 3.14.6.
+
+## Future entries
+
+Add a new dated section when a milestone is completed. Update this file and
+the relevant commands in `README.md` at that time.

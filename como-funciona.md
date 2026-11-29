@@ -1,406 +1,402 @@
-# Como vai funcionar o projeto
+# How the project works
 
-Este guia explica a ideia de forma simples. A maior parte do fluxo descrito
-abaixo **ainda será desenvolvida**. Para acompanhar o estado real do projeto,
-consulta o [registo de progresso](progresso.md).
+This guide explains the idea in simple terms. Most of the workflow described
+below **is still planned**. For the actual project status, see the
+[progress log](progresso.md).
 
-## 1. Qual é a ideia?
+## 1. What is the idea?
 
-Imagina uma empresa que recebe diariamente uma lista de encomendas. Antes de
-usar esses dados em relatórios, é importante verificar se estão corretos:
+Imagine a company that receives a list of orders every day. Before using these
+data in reports, it is important to check whether they are correct:
 
-- Todas as encomendas têm cliente?
-- Há encomendas repetidas?
-- Os valores estão dentro dos limites esperados?
-- Os dados chegaram a tempo?
+- Does every order have a customer?
+- Are any orders duplicated?
+- Are the values within the expected ranges?
+- Did the data arrive on time?
 
-O projeto simula uma **pipeline de ingestão**, com dados fictícios: recebe um
-lote JSON, transforma os registos, verifica a qualidade e carrega os dados
-aprovados em SQLite. Quando surgir um problema, os futuros agentes vão
-intervir **a meio da pipeline**, antes do carregamento, para investigar e
-solicitar ações. A pipeline não avança só porque um agente diz que está tudo bem.
+The project simulates a **data ingestion pipeline** using synthetic data: it
+accepts a JSON batch, transforms the records, checks their quality, and loads
+approved data into SQLite. When a problem occurs, future agents are intended
+to intervene **mid-pipeline**, before loading, to investigate and request
+actions. The pipeline does not proceed just because an agent says everything
+is fine.
 
-## 2. Esquema geral
+## 2. Overview
 
-O seguinte esquema mostra o **funcionamento pretendido**, não o que já está
-todo implementado:
+The following diagram shows the **intended workflow**, not what is already
+fully implemented:
 
 ```mermaid
 flowchart TD
-    A[Utilizador escolhe uma situação] --> B{Como começa?}
-    B -- Executar cenário --> T[Ingestão do lote JSON]
-    B -- Comunicar incidente --> F[Registar incidente e evidências]
-    T --> U{Ingestão concluída?}
-    U -- Não --> F
-    U -- Sim --> W[Transformar e normalizar os registos]
-    W --> C[Bloco de Data Quality determinístico]
-    C --> D{Há problema?}
-    D -- Não --> LOAD[Carregar dados aprovados no destino SQLite]
-    LOAD --> V{Carregamento confirmado?}
-    V -- Sim --> E[Apresentar resultado confirmado]
-    V -- Não --> S[Manter problema por resolver e apresentar motivo]
-    D -- Sim: bloquear carregamento --> F
+    A[User chooses a scenario] --> B{How does it start?}
+    B -- Run scenario --> T[Ingest JSON batch]
+    B -- Report incident --> F[Record incident and evidence]
+    T --> U{Ingestion complete?}
+    U -- No --> F
+    U -- Yes --> W[Transform and normalize records]
+    W --> C[Deterministic Data Quality checks]
+    C --> D{Problem found?}
+    D -- No --> LOAD[Load approved data into SQLite destination]
+    LOAD --> V{Load confirmed?}
+    V -- Yes --> E[Present confirmed result]
+    V -- No --> S[Keep problem unresolved and show reason]
+    D -- Yes: block load --> F
     F --> G
 
-    subgraph AG[Intervenção dos agentes]
+    subgraph AG[Agent intervention]
         G((Orquestrador))
-        G <-->|tarefa / evidência| QA[Sub-agent<br/>Investigation: qualidade e diagnóstico]
-        G <-->|tarefa / pedido de ação| RM[Sub-agent<br/>Remediação]
+        G <-->|task / evidence| QA[Sub-agent<br/>Investigation: quality and diagnosis]
+        G <-->|task / action request| RM[Sub-agent<br/>Remediation]
     end
 
-    subgraph TL[Camada de tools - controlada por hooks em código]
-        HB{Hook antes da tool:<br/>tool permitida a este agente<br/>e política satisfeita?}
-        TP[Tools locais - base SQLite local:<br/>execuções, logs, regras, registos, incidentes, runbooks]
-        MCP[Servidor MCP - plataforma da origem, só leitura:<br/>contrato, alterações de esquema, estado da origem, clientes]
-        HA[Hook depois da tool:<br/>auditoria e guardrails]
+    subgraph TL[Tool layer - controlled by code hooks]
+        HB{Before-tool hook:<br/>tool allowed for this agent<br/>and policy satisfied?}
+        TP[Local tools - local SQLite database:<br/>runs, logs, rules, records, incidents, runbooks]
+        MCP[MCP server - read-only source platform:<br/>contract, schema changes, source status, customers]
+        HA[After-tool hook:<br/>audit and guardrails]
     end
 
-    QA -->|chamada de tool| HB
-    RM -->|pedido de ação| HB
-    HB -- Consulta permitida --> TP
-    HB -- Consulta permitida --> MCP
+    QA -->|tool call| HB
+    RM -->|action request| HB
+    HB -- Allowed query --> TP
+    HB -- Allowed query --> MCP
     TP --> HA
     MCP --> HA
-    HA -->|resultado verificado| AG
-    HB -- Recusada --> K[Recusar e devolver motivo ao agente]
+    HA -->|verified result| AG
+    HB -- Rejected --> K[Reject and return reason to agent]
     K --> AG
 
-    HB -- Ação permitida --> L{Precisa de aprovação humana?}
-    L -- Sim --> M{Pessoa aprova?}
-    M -- Não --> N[Não executar, registar decisão e informar o orquestrador]
+    HB -- Allowed action --> L{Human approval required?}
+    L -- Yes --> M{Does the person approve?}
+    M -- No --> N[Do not execute; record decision and inform orchestrator]
     N --> G
-    M -- Sim --> O[Executar ação simulada através de uma tool local]
-    L -- Não --> O
+    M -- Yes --> O[Execute simulated action through a local tool]
+    L -- No --> O
     O --> HA
     O --> P[Repetir as etapas afetadas e o bloco de Data Quality]
-    P -->|nova evidência| G
-    G --> HF{Hook no fim da execução:<br/>a conclusão tem evidência?}
-    HF -- Não --> G
-    HF -- Sim --> Q{Qualidade e entrega confirmadas por código?}
-    Q -- Sim --> E
-    Q -- Não, sem mais opções --> S
+    P -->|new evidence| G
+    G --> HF{End-of-run hook:<br/>is there evidence for the conclusion?}
+    HF -- No --> G
+    HF -- Yes --> Q{Quality and delivery confirmed by code?}
+    Q -- Yes --> E
+    Q -- No, no further options --> S
 ```
 
-Os agentes **nunca acedem diretamente** aos dados, às bases SQLite ou ao
-simulador: tudo passa por tools. E todas as chamadas de tools passam por
-**hooks**, que são verificações em código executadas sempre, seja qual for a
-decisão do modelo.
+Agents **never access** the data, SQLite databases, or simulator directly:
+everything goes through tools. All tool calls also pass through **hooks**,
+which are code-based checks that always run, whatever the model decides.
 
-Há **três bases de dados com papéis diferentes**:
+There are **three databases with different roles**:
 
-| | Destino | Base de controlo | Plataforma da origem (via MCP) |
+| | Destination | Control database | Source platform (via MCP) |
 |---|---|---|---|
-| O que é | O "data warehouse" que recebe os dados | O que a nossa pipeline regista sobre si própria | Um sistema da equipa que envia as encomendas |
-| Controlo | Só a etapa de carregamento escreve, e só dados aprovados | Nosso: lemos e escrevemos | Não é nosso: já tem dados e só a consultamos |
-| Exemplos | Encomendas aprovadas | Execuções, logs, regras falhadas, incidentes, auditoria | Contrato do dataset, alterações de esquema anunciadas, estado da origem, incidentes da origem, cadastro de clientes |
+| What it is | The "data warehouse" that receives the data | What our pipeline records about itself | A system owned by the team that sends the orders |
+| Control | Only the load stage writes, and only approved data | Ours: we read and write | Not ours: it already contains data and we only query it |
+| Examples | Approved orders | Runs, logs, failed rules, incidents, audit records | Dataset contract, announced schema changes, source status, source incidents, customer registry |
 
-O orquestrador **não segue uma ordem fixa**. Funciona como um coordenador:
-recebe o incidente, decide que sub-agents chamar, recebe os resultados e decide
-o passo seguinte. Começa por Investigation e consulta Remediation; pode pedir
-uma investigação focada quando falta evidência ou após novos findings.
+The orchestrator **does not follow a fixed sequence**. It acts as a
+coordinator: it receives the incident, decides which sub-agents to call,
+receives their results, and chooses the next step. It starts with Investigation
+and consults Remediation; it may request a focused investigation when evidence
+is missing or after new findings.
 
 ```mermaid
 flowchart LR
-    I[Incidente] --> O((Orquestrador))
+    I[Incident] --> O((Orchestrator))
     O --> QA[Investigation]
-    QA -- achados e causas --> O
+    QA -- findings and causes --> O
     O --> RM[Remediation]
-    RM -- ação ou evidência em falta --> O
-    O -- pergunta focada --> QA
-    O --> R[Verificação final determinística]
+    RM -- action or missing evidence --> O
+    O -- focused question --> QA
+    O --> R[Final deterministic verification]
 ```
 
-Os números indicam um percurso típico, não uma sequência obrigatória. Os
-sub-agents **só falam com o orquestrador**: não se chamam uns aos outros.
+This is a typical workflow, not a mandatory sequence. Sub-agents **communicate
+only with the orchestrator**; they do not call one another.
 
-### O que acontece numa chamada de tool
+### What happens during a tool call
 
 ```mermaid
 sequenceDiagram
     participant SA as Sub-agent
-    participant HB as Hook antes da tool
-    participant T as Tool local ou tool MCP
-    participant HA as Hook depois da tool
-    participant DB as Auditoria (base local)
+    participant HB as Before-tool hook
+    participant T as Local tool or MCP tool
+    participant HA as After-tool hook
+    participant DB as Audit (local database)
 
-    SA->>HB: Quero usar a tool X com estes argumentos
-    alt Tool não permitida ou argumentos inválidos
-        HB->>DB: Registar recusa e motivo
-        HB-->>SA: Recusado, com motivo
-    else Permitida
-        HB->>T: Executar com a identidade do utilizador
+    SA->>HB: Request tool X with these arguments
+    alt Tool not allowed or invalid arguments
+        HB->>DB: Record rejection and reason
+        HB-->>SA: Rejected, with reason
+    else Allowed
+        HB->>T: Execute with the user's identity
         T-->>HA: Resultado
-        HA->>DB: Registar chamada, argumentos e resultado
-        HA-->>SA: Resultado filtrado pelos guardrails
+        HA->>DB: Record call, arguments, and result
+        HA-->>SA: Result filtered by guardrails
     end
 ```
 
-| Hook | Quando corre | O que verifica |
+| Hook | When it runs | What it checks |
 |---|---|---|
-| Antes da tool | Antes de cada chamada | A tool está na allowlist deste agente? Se for MCP, a descrição foi revista? O orçamento e os argumentos são válidos? A política da ação permite executá-la? |
-| Depois da tool | Depois de cada chamada | Regista a chamada e passa resultado e erros pelos guardrails: redação de e-mail, telefone e NIF reconhecidos, limite de tamanho e marca de conteúdo não confiável. |
-| Fim da execução | Antes da resposta final | A conclusão tem evidência de tools? Uma recuperação só é aceite se a revalidação a confirmar. |
+| Before-tool | Before each call | Is the tool on this agent's allowlist? If it is MCP, has its description been reviewed? Are the budget and arguments valid? Does the action policy allow it to run? |
+| After-tool | After each call | Records the call and applies guardrails to results and errors: redaction of recognized email, phone, and NIF patterns, size limit, and marking of untrusted content. |
+| End-of-run | Before the final response | Is the conclusion supported by tool evidence? Recovery is accepted only if revalidation confirms it. |
 
-Cada sub-agent só tem acesso às tools de que precisa, locais e MCP, definidas
-na lista `TOOLS` do seu ficheiro em `harness/`. **As tools de consulta e as duas
-ações automáticas já existem.** Nenhuma tool devolve os registos do lote aos
-agentes: só regras, contagens, posições de linhas, perfis e logs.
+Each sub-agent has access only to the local and MCP tools it needs, as defined
+in the `TOOLS` list in its `harness/` file. **The query tools and two automatic
+actions already exist.** No tool returns batch records to agents: only rules,
+counts, row positions, profiles, and logs.
 
-| Sub-agent | Tools locais (o que aconteceu na pipeline) | Tools MCP (o que diz a origem) | Estado |
+| Sub-agent | Local tools (what happened in the pipeline) | MCP tools (what the source reports) | Status |
 |---|---|---|---|
-| Investigation | Regras, findings, perfil, resumo, logs, histórico, comparação com sucesso, incidente, runbook e memória. | Contrato, alterações de esquema, estado da origem e incidentes da origem. | Disponível |
-| Remediação | Incidente e runbook; `retry_ingestion` agenda uma nova leitura e `quarantine_failed_records` retém poucos registos inválidos. | Estado da origem e incidentes da origem. | Disponível; a política das ações é verificada em código |
-| Orquestrador | Nenhuma tool de dados; recebe um resumo curto do incidente e delega. | — | Disponível |
+| Investigation | Rules, findings, profile, summary, logs, history, comparison with last success, incident, runbook, and memory. | Contract, schema changes, source status, and source incidents. | Available |
+| Remediation | Incident and runbook; `retry_ingestion` schedules a new read, and `quarantine_failed_records` holds a small number of invalid records. | Source status and source incidents. | Available; action policy is checked in code |
+| Orchestrator | No data tools; receives a short incident summary and delegates. | — | Available |
 
-Uma falha na pipeline ou numa ferramenta também deve ser apresentada como tal.
-Se o sistema não conseguir confirmar o resultado, não deve dizer que o problema
-ficou resolvido.
+A pipeline or tool failure must be reported as such. If the system cannot
+confirm the result, it must not say the problem is resolved.
 
-## 3. O que vai acontecer, passo a passo?
+## 3. What is intended to happen, step by step?
 
-### Passo 1 — Escolher uma situação
+### Step 1 — Choose a scenario
 
-A pessoa pode fornecer um ficheiro JSON local e escolher um cenário, ou usar
-os dados fictícios já incluídos. Exemplos de cenários:
+The user can provide a local JSON file and choose a scenario, or use the
+bundled synthetic data. Example scenarios:
 
-- execução normal;
-- encomendas duplicadas;
-- dados em falta;
-- serviço de origem indisponível.
+- normal run;
+- duplicate orders;
+- missing data;
+- source service unavailable.
 
-Também está previsto iniciar a investigação a partir de um incidente já
-detetado, sem executar uma nova pipeline.
+Starting an investigation from an already detected incident, without running a
+new pipeline, is also planned.
 
-### Passo 2 — Executar e verificar os dados
+### Step 2 — Run and validate the data
 
-O simulador lê os dados, faz uma transformação simples (normalizar o texto
-de `status`) e entrega o lote a um bloco separado de regras determinísticas.
-Esse bloco não usa IA: verifica os dados com critérios explícitos.
+The simulator reads the data, performs a simple transformation (normalizing
+the `status` text), and sends the batch through a separate set of deterministic
+rules. These checks do not use AI; they validate data against explicit
+criteria.
 
-Se todas as regras passarem, os dados são carregados em SQLite e relidos para
-confirmar o carregamento. Se houver problemas, os dados **não chegam ao destino**:
-a pipeline fica bloqueada no ponto onde os agentes irão intervir.
+If all rules pass, the data is loaded into SQLite and read back to confirm the
+load. If problems are found, the data **does not reach the destination**: the
+pipeline is blocked at the point where agents are intended to intervene.
 
-Se a origem estiver indisponível, a execução falha e as verificações de
-qualidade ficam marcadas como não executadas, em vez de aparecerem como
-aprovadas.
+If the source is unavailable, the run fails and quality checks are marked as
+not run, rather than shown as passing.
 
-### Passo 3 — Guardar e investigar o incidente
+### Step 3 — Store and investigate the incident
 
-Cada execução fica guardada em SQLite: etapas, logs, lote recebido e
-transformado, resultado de cada regra e o incidente. É este contexto que os
-agentes vão consultar através das tools, mesmo noutro processo. O
-**orquestrador** — o agente que
-coordena o trabalho — vai gerir uma equipa de **sub-agents** especialistas:
+Each run is stored in SQLite: stages, logs, received and transformed batch,
+each rule's result, and the incident. Agents can query this context through
+tools, including from another process. The **orchestrator**, which coordinates
+the work, manages a team of specialist **sub-agents**:
 
-| Sub-agent | O que deverá fazer |
+| Sub-agent | What it should do |
 |---|---|
-| Investigation | Combinar a análise de qualidade com logs, histórico e contexto da origem; explicar causas e incertezas. |
-| Remediação | Solicitar uma ação simulada permitida, quando houver informação suficiente. |
+| Investigation | Combine quality analysis with logs, history, and source context; explain causes and uncertainty. |
+| Remediation | Request an allowed simulated action when sufficient information is available. |
 
-Como o orquestrador gere estes sub-agents:
+How the orchestrator manages these sub-agents:
 
-1. **Pede a investigação inicial.** Investigation analisa a tentativa atual.
-2. **Delega tarefas concretas.** Cada sub-agent recebe apenas a tarefa, a
-   evidência necessária e as ferramentas que pode usar.
-3. **Consulta Remediation.** Este indica uma ação, correção humana ou evidência
-   em falta, com uma pergunta concreta para Investigation.
-4. **Junta e avalia os resultados.** Se faltar evidência ou houver conclusões
-   contraditórias, volta a delegar com perguntas mais precisas.
-5. **Controla o progresso.** Após uma ação falhada, investiga os novos findings.
-   O código bloqueia tarefas repetidas e novas delegações após duas sem progresso.
-   A recuperação é confirmada em código, sem um agente revisor.
+1. **Requests the initial investigation.** Investigation analyzes the current attempt.
+2. **Delegates specific tasks.** Each sub-agent receives only its task, the
+   necessary evidence, and the tools it is allowed to use.
+3. **Consults Remediation.** It recommends an action, a human correction, or
+   missing evidence, with a specific question for Investigation.
+4. **Combines and evaluates results.** If evidence is missing or conclusions
+   conflict, it delegates again with more precise questions.
+5. **Tracks progress.** After a failed action, it investigates the new findings.
+   Code blocks repeated tasks and further delegations after two without progress.
+   Recovery is confirmed in code, without a reviewer agent.
 
-O orquestrador não executa ações nem altera dados diretamente. Os sub-agents de
-investigação só consultam informação. Mesmo quando o orquestrador decide
-avançar, as permissões, as aprovações e o bloco de Data Quality continuam a ser
-verificados em código.
+The orchestrator does not execute actions or change data directly.
+Investigation sub-agents only query information. Even when the orchestrator
+decides to proceed, permissions, approvals, and the Data Quality checks
+continue to be verified in code.
 
-### Passo 4 — Usar tools, MCP e hooks
+### Step 4 — Use tools, MCP, and hooks
 
-Os sub-agents usam **tools** para obter informação, como consultar resultados
-da pipeline ou ler um runbook. Um **runbook** é um procedimento documentado que
-sugere como investigar ou tratar um problema.
+Sub-agents use **tools** to obtain information, such as querying pipeline
+results or reading a runbook. A **runbook** is a documented procedure that
+suggests how to investigate or handle a problem.
 
-- **Tools locais:** funções do projeto que só leem a base local e devolvem
-  pouca informação de cada vez (regras, posições das linhas afetadas, métricas,
-  logs, estado das etapas), com referências para a evidência usada.
-- **Runbooks:** ficheiros versionados com sinais, investigação, causas e
-  remediações possíveis, associados a cada tipo de regra.
-- **Servidor MCP:** representa a plataforma da equipa que envia os dados, um
-  sistema que não controlamos e que já tem dados próprios num SQLite só de
-  leitura. Responde a perguntas como "qual é o contrato deste dataset?",
-  "houve alguma alteração de esquema anunciada?", "a origem está com
-  problemas?" ou "este cliente existe?".
-- **Hooks:** verificações em código que correm antes e depois de cada tool e
-  no fim de cada execução (ver a tabela na secção 2). As tools só fazem o seu
-  trabalho; os controlos estão todos nos hooks, tal como na sessão 05 do curso.
+- **Local tools:** project functions that only read the local database and
+  return limited information at a time (rules, affected row positions,
+  metrics, logs, stage status), with references to the evidence used.
+- **Runbooks:** version-controlled files with signals, investigation steps,
+  causes, and possible remediation, associated with each rule type.
+- **MCP server:** represents the data-sending team's platform, a system we do
+  not control that already has its own read-only SQLite data. It answers
+  questions such as "what is this dataset's contract?", "was a schema change
+  announced?", "is the source having problems?", or "does this customer exist?"
+- **Hooks:** code-based checks that run before and after each tool and at the
+  end of each run (see the table in section 2). Tools perform their functions;
+  controls are implemented in hooks, as in course session 05.
 
-O servidor MCP não conhece os nossos agentes; somos nós que decidimos quem usa
-cada tool. Como a descrição de uma tool MCP pode mudar sem aviso, cada uma é
-revista e fixada por hash (sessão 03 do curso); se mudar, fica bloqueada. Uma
-tool MCP passa pelos mesmos hooks que uma tool local, e todas as chamadas,
-incluindo as bloqueadas, ficam registadas na base local. **Já existem** as
-tools de consulta, os runbooks, o servidor MCP e os hooks antes e depois da
-tool. Os agentes já validam os outputs e recusam referências não observadas
-nas tools; uma resolução exige qualidade e entrega verificadas.
+The MCP server does not know about our agents; we decide which agent can use
+reviewed and pinned by hash (course session 03); if it changes, it is blocked.
+An MCP tool passes through the same hooks as a local tool, and all calls,
+including blocked ones, are recorded in the local database. **The query tools,
+runbooks, MCP server, and before/after-tool hooks already exist.** Agents
+already validate outputs and reject references not observed in tool results;
+resolution requires verified quality and delivery.
 
-### Passo 5 — Decidir se é possível agir
+### Step 5 — Decide whether action is possible
 
-O agente de remediação pode pedir retry ou quarentena automáticos. O serviço
-verifica em código o tipo/status da execução, orçamento de retry, estado da
-origem ou limite e regras da pipeline. As duas ações são agendadas em segundo
-plano e a sessão lógica fica em espera. A aprovação humana não é usada para
-contornar estas políticas.
+The remediation agent can request an automatic retry or quarantine. In code,
+the service checks the run type/status, retry budget, source status or
+quarantine limit, and pipeline rules. Both actions are scheduled in the
+background and the logical session waits. Human approval is not used to bypass
+these policies.
 
-Libertar ou descartar uma linha falhada segue outro fluxo: uma pessoa cria um
-pedido na interface e uma pessoa diferente decide. Ao aprovar, o serviço volta
-a verificar que a linha continua `held` e só altera a disposição na tabela
-`failed_records`; não carrega a linha no warehouse. A interface local não tem
-autenticação: nomes e checkbox de confirmação são apenas declarações, não
-provas de identidade.
+Releasing or discarding a failed row follows a different workflow: one person
+creates a request in the UI and another person decides. On approval, the
+service rechecks that the row is still `held` and only changes its disposition
+in the `failed_records` table; the row is not loaded into the warehouse. The
+local UI has no authentication: names and the confirmation checkbox are
+declarations, not proof of identity.
 
-A mesma interface permite pedir alteração limitada dos thresholds gerais:
-`minimum_count` entre 1 e 1000 ou `maximum_delay_minutes` entre 0 e 1440.
-Outro decisor aprova; a política volta a validar regra, intervalo e valor
-anterior. A alteração cria uma nova versão para execuções futuras e não
-reescreve as regras de tentativas já guardadas. Não é permitido alterar regras
-ao nível das linhas nem desligar regras.
+The same UI allows a limited change request for general thresholds:
+`minimum_count` from 1 to 1000 or `maximum_delay_minutes` from 0 to 1440.
+Another decision-maker approves it; policy revalidates the rule, range, and
+previous value. The change creates a new version for future runs and does not
+rewrite rules in saved attempts. Row-level rules cannot be changed and rules
+cannot be disabled.
 
-### Passo 6 — Confirmar o resultado
+### Step 6 — Confirm the result
 
-Depois do retry ou da quarentena, a pipeline determinística volta a correr e o
-mesmo bloco de Data Quality tem de passar novamente antes de carregar os dados.
-A recuperação exige sucesso, qualidade aprovada, ausência de findings e dados
-relidos do destino iguais aos aprovados. Não depende do parecer de um modelo.
-À saída do orquestrador, antes de persistir o resultado final e o mostrar na UI,
-o serviço volta a ler essa evidência e confirma a resposta. O passo `verification`
-guarda o estado proposto e o confirmado. Uma proposta `resolved` sem recuperação
-é recusada e a investigação fica com erro explícito, nunca como resolvida.
+After a retry or quarantine, the deterministic pipeline runs again and the same
+Data Quality checks must pass before data is loaded. Recovery requires success,
+passing quality, no findings, and data read back from the destination that
+matches the approved data. It does not depend on a model's opinion. After the
+orchestrator returns, before persisting the final result and displaying it in
+the UI, the service rereads that evidence and confirms the response. The
+`verification` step records the proposed and confirmed statuses. A `resolved`
+proposal without recovery is rejected, and the investigation receives an
+explicit error rather than being marked resolved.
 
-Se a ação falhar, se os dados continuarem incorretos ou se não for possível
-confirmar o efeito, o problema permanecerá por resolver.
+If the action fails, the data remain incorrect, or the effect cannot be
+confirmed, the problem remains unresolved.
 
-Quando o resultado chega, o serviço retoma a mesma sessão lógica com o
-histórico e as ações guardadas. Se o Data Quality falhar de novo, Investigation
-analisa os novos findings antes de Remediation decidir o próximo passo. Para
-evitar ciclos, a sessão permite no máximo três ações automáticas; se não houver
-recuperação, termina por resolver e pede revisão humana. A quarentena acumulada
-nessa sessão também não pode exceder a fração permitida para o lote inicial.
+When the result arrives, the service resumes the same logical session with its
+stored history and actions. If Data Quality fails again, Investigation analyzes
+the new findings before Remediation chooses the next step. To avoid loops, a
+session allows at most three automatic actions; without recovery, it ends
+unresolved and requests human review. The accumulated quarantine in that
+session must also stay within the allowed fraction of the initial batch.
 
-### Passo 7 — Mostrar e guardar o histórico
+### Step 7 — Display and retain history
 
-A interface Streamlit serve para iniciar o processo, escolher o cenário e ver
-logs e métricas. Mostra a execução como um fluxo de etapas: as etapas em fila,
-a etapa em curso a amarelo e as concluídas, falhadas ou ignoradas, cada uma
-com os seus logs. **Esta parte já existe.**
+The Streamlit UI starts the process, lets users choose a scenario, and shows
+logs and metrics. It displays each run as a sequence of stages: queued stages,
+the current stage in yellow, and completed, failed, or skipped stages, each
+with its logs. **This part already exists.**
 
-O histórico de execuções já é lido de SQLite. A intervenção apresenta também
-os passos dos agentes e as tools usadas. As investigações e as tentativas de
-correção do mesmo incidente ficam guardadas na base de controlo.
+Run history is already read from SQLite. The intervention view also shows
+agent steps and tools used. Investigations and correction attempts for the
+same incident are stored in the control database.
 
-A UI está organizada em Execuções, Avaliação e Observabilidade. Permite
-carregar/colar um lote próprio, corrigir incidentes, gerir os pedidos de
-aprovação previstos e consultar memória. Logs podem ser pesquisados e
-exportados por tentativa; avaliações têm histórico e logs por
-caso. Os pedidos aos modelos guardam tokens de entrada/saída, modelo utilizado
-e latência, sem custos monetários. Consumo desconhecido ou anterior à medição
-é assinalado, nunca inventado.
+The UI is organized into **Runs**, **Evaluations**, and **Observability**. It
+supports uploading/pasting a custom batch, correcting incidents, managing the
+planned approval requests, and viewing memory. Logs can be searched and
+exported per attempt; evaluations have history and per-case logs. Model
+requests store input/output tokens, the model used, and latency, without
+monetary costs. Unknown usage or usage from before measurement is marked as
+unknown, never invented.
 
-Retry e quarentena criados pelos agentes aparecem como continuação do mesmo
-grafo, depois do bloco dos agentes, sem outra entrada no histórico. Logs,
-tokens e dados secundários podem ser abertos e fechados em secções próprias.
-Os IDs distintos continuam guardados para auditoria/idempotência; correções
-manuais mantêm as suas próprias entradas. Investigações partilhadas mantêm
-os seus passos e relatório na tentativa onde começaram.
+Retries and quarantines created by agents appear as a continuation of the same
+graph after the agent block, without another history entry. Logs, tokens, and
+secondary data can be expanded or collapsed in their own sections. Distinct
+IDs remain stored for audit/idempotency; manual corrections retain their own
+entries. Shared investigations keep their steps and report associated with
+the attempt where they began.
 
-Na UI, a base de controlo é sempre `runs\pipelines.sqlite3`, relativa à pasta
-de execução, sem campo para escolher outra base.
+In the UI, the control database is always `runs\pipelines.sqlite3`, relative
+to the working directory, with no field to choose another database.
 
-O histórico não tem filtros adicionais e os cartões são compactos. O botão
-**Clean** pede confirmação e limpa o controlo, o warehouse e os dados das
-avaliações da pasta, repondo também a sessão visual. Preserva os esquemas e
-os dados de origem/exemplos; deve ser usado sem execuções em curso.
+History has no additional filters, and cards are compact. The **Clean** button
+asks for confirmation and clears the control database, warehouse, and
+evaluation data in the folder, also resetting the visual session. It preserves
+schemas and source/example data; use it only when no runs are in progress.
 
-Se uma execução for interrompida, o sistema deverá conseguir retomá-la:
-recuperar o estado, verificar novamente as permissões e confirmar se uma ação
-já foi executada antes de tentar repeti-la.
+If a run is interrupted, the system is intended to resume it: recover its
+state, recheck permissions, and confirm whether an action already ran before
+trying it again.
 
-## 4. Um exemplo completo
+## 4. A complete example
 
-**Cenário futuro:** algumas encomendas aparecem duplicadas.
+**Planned scenario:** some orders appear more than once.
 
-1. A pessoa fornece ou seleciona um lote e inicia a pipeline simulada.
-2. Uma regra identifica que existem identificadores de encomenda repetidos.
-3. A pipeline bloqueia o carregamento e emite um incidente com a regra e os
-   registos afetados.
-4. O orquestrador delega a análise de qualidade e causas ao Investigation.
-5. Este consulta evidências e runbooks e devolve os resultados ao orquestrador.
-   Remediation pode pedir evidência adicional; o orquestrador encaminha a pergunta
-   focada e devolve a resposta antes de nova decisão.
-6. Se houver, o orquestrador delega ao sub-agent de remediação a preparação de
-   um pedido de ação. Retry e quarentena são executados apenas quando a
-   política permitir; disposição de linhas e alterações de thresholds exigem
-   pedidos e decisão humana separados.
-7. O sistema verifica a permissão em código. Aprovação humana não substitui
-   essa autorização.
-8. Se a ação for autorizada, executa-a e volta a processar e verificar o lote.
-9. O código verifica a qualidade e os dados relidos do destino. Se
-   os dados passarem as regras e o carregamento for confirmado, o incidente
-   fica resolvido; caso contrário, o orquestrador pode tentar outra abordagem
-   ou manter o carregamento bloqueado e explicar o que continua por resolver.
+1. The user provides or selects a batch and starts the simulated pipeline.
+2. A rule detects repeated order identifiers.
+3. The pipeline blocks the load and creates an incident with the rule and
+   affected records.
+4. The orchestrator delegates quality and cause analysis to Investigation.
+5. Investigation queries evidence and runbooks and returns its findings to the
+   orchestrator. Remediation may request additional evidence; the orchestrator
+   routes the focused question and returns the answer before another decision.
+6. If appropriate, the orchestrator delegates preparation of an action request
+   to the remediation sub-agent. Retry and quarantine run only when policy
+   permits; row dispositions and threshold changes require separate requests
+   and human decisions.
+7. The system checks permission in code. Human approval does not replace that
+   authorization.
+8. If authorized, the action runs and the batch is processed and validated
+   again.
+9. Code checks quality and reads the data back from the destination. If the
+   data pass the rules and the load is confirmed, the incident is resolved;
+   otherwise, the orchestrator may try another approach or keep the load
+   blocked and explain what remains unresolved.
 
-A investigação e a submissão manual de um lote corrigido já existem. Cada
-correção cria outra tentativa do mesmo incidente e repete o gate com as
-regras originais, sem repetir as falhas sintéticas.
+Investigation and manual submission of a corrected batch already exist. Each
+correction creates another attempt for the same incident and reruns the gate
+with the original rules, without repeating synthetic failures.
 
-## 5. Como será desenvolvido?
+## 5. How it is being developed
 
-| Fase | O que vamos construir | Estado |
+| Phase | What we will build | Status |
 |---|---|---|
-| 1. Fundação e simulador | Projeto UV, ingestão JSON, transformação, bloco de qualidade e carregamento SQLite. | **Implementação inicial disponível**, com ponto de intervenção pendente. |
-| 2. Persistência e avaliação | Guardar execuções, incidentes e contexto bloqueado; criar casos de avaliação reproduzíveis. | **Persistência e casos versionados disponíveis**, com verificação dos resultados determinísticos e das trajetórias dos agentes. |
-| 3. Ferramentas e runbooks | Disponibilizar consultas, procedimentos e ações simuladas verificáveis. | **Consultas, runbooks e duas ações automáticas disponíveis.** |
-| 4. Agentes | Criar o orquestrador e os sub-agents especialistas com PydanticAI. | **Disponíveis**, com o harness em `harness/` (um ficheiro por agente), tools filtradas, outputs tipados e verificação de evidências. |
-| 5. Segurança e retoma | Aplicar permissões, aprovações, registo de decisões e recuperação após interrupções. | **Allowlist, políticas, aprovações de disposições/thresholds e retoma idempotente disponíveis**; autenticação real por fazer. |
-| 6. MCP e memória | Integrar ferramentas MCP locais e memória com origem e validade. | **Servidor MCP e memória por pipeline com proveniência/expiração disponíveis.** |
-| 7. Interface e avaliação completa | Interface Streamlit para iniciar, escolher cenários e ver logs e métricas; testar o fluxo de ponta a ponta. | **Interface e avaliação estruturada disponíveis**, com comparação de até três modelos, casos de desenvolvimento e regressão reservada; avaliação da qualidade do texto livre por fazer. |
+| 1. Foundation and simulator | UV project, JSON ingestion, transformation, quality checks, and SQLite loading. | **Initial implementation available**, with the intervention point pending. |
+| 2. Persistence and evaluation | Store runs, incidents, and blocked context; create reproducible evaluation cases. | **Persistence and versioned cases available**, with checks for deterministic results and agent trajectories. |
+| 3. Tools and runbooks | Provide queries, procedures, and verifiable simulated actions. | **Queries, runbooks, and two automatic actions available.** |
+| 4. Agents | Create the orchestrator and specialist sub-agents with PydanticAI. | **Available**, with the harness in `harness/` (one file per agent), filtered tools, typed outputs, and evidence checks. |
+| 5. Security and resume | Apply permissions, approvals, decision logging, and recovery after interruption. | **Allowlist, policies, approvals for dispositions/thresholds, and idempotent resume available**; real authentication remains to be done. |
+| 6. MCP and memory | Integrate MCP tools and memory with provenance and expiration. | **MCP server and per-pipeline memory with provenance/expiration available.** |
+| 7. UI and full evaluation | Streamlit UI to start runs, choose scenarios, and view logs and metrics; test the end-to-end workflow. | **UI and structured evaluation available**, with comparison of up to three models and development/held-out regression cases; free-form text quality evaluation remains to be done. |
 
-As fases serão validadas com testes à medida que forem construídas. A descrição
-mais técnica está na [proposta de arquitetura](proposta-arquitetura.md).
+Each phase is validated with tests as it is built. The more technical
+description is in the [architecture proposal](proposta-arquitetura.md).
 
-## 6. O que já posso experimentar?
+## 6. What can I try now?
 
-Hoje é possível executar a pipeline pela linha de comandos ou pela interface
-Streamlit, receber um JSON local (no CLI ou na UI) e acompanhar as etapas e os logs. Os
-lotes aprovados são efetivamente guardados em SQLite. Os lotes com problemas
-ficam bloqueados, e todo o seu contexto fica na base local. As tools locais e
-o servidor MCP da plataforma da origem já deixam consultar esse contexto e os
-dados externos.
+Today, you can run the pipeline from the command line or Streamlit UI, provide
+a local JSON file (through the CLI or UI), and follow stages and logs. Approved
+batches are actually stored in SQLite. Batches with problems are blocked, and
+their full context is stored in the local database. Local tools and the source
+platform's MCP server can already query this context and external data.
 
-As instruções de instalação, execução e teste estão no [README](README.md).
-Já existem os agentes, a investigação de incidentes e a submissão de
-correções no frontend, com ficheiro ou texto JSON. O agente de remediação já
-pode agendar uma nova ingestão quando a origem está disponível ou uma
-quarentena de poucos registos inválidos (até 5 %). A sessão lógica fica em
-espera sem manter os agentes ativos e é retomada quando chega o resultado.
-A nova tentativa volta a passar pelo gate. A interface
-também permite retomar ações ou investigações interrompidas e criar pedidos de
-aprovação de disposição de linhas ou alteração dos thresholds permitidos.
-Durante a investigação, os especialistas consultam memória ativa da pipeline e
-Investigation pode guardar notas com evidência/validade. Uma pessoa pode
-invalidar uma nota pela interface; Investigation também pode invalidar uma
-nota ativa que considere contrariada por evidência da tentativa atual.
-O histórico mantém o motivo e a origem da decisão. O código verifica a
-referência à tool, não a correção semântica da conclusão do agente.
+Installation, run, and test instructions are in the [README](README.md).
+Agents, incident investigation, and frontend submission of corrections by
+file or pasted JSON are already available. The remediation agent can schedule
+a new ingestion when the source is available, or quarantine a small number of
+invalid records (up to 5%). The logical session waits without keeping agents
+active and resumes when the result arrives. The new attempt runs through the
+gate again. The UI also supports resuming interrupted actions or
+investigations and creating approval requests for row dispositions or allowed
+threshold changes. During investigation, specialists query active pipeline
+memory, and Investigation can store notes with evidence/expiration. A person
+can invalidate a note through the UI; Investigation can also invalidate an
+active note it considers contradicted by evidence from the current attempt.
+History retains the reason and source of the decision. Code checks the tool
+reference, not the semantic correctness of the agent's conclusion.
 
-O serviço reconstrói o contexto a partir dos passos e ações guardados, mas não
-restaura as mensagens internas nem o estado volátil dos agentes (como tarefas,
-orçamento de delegações ou perguntas pendentes). Após uma paragem do processo,
-a recuperação é manual; uma investigação sem ação associada é reiniciada numa
-sessão nova. Os nomes e
-a checkbox das aprovações são autorrelatados e não autenticam utilizadores.
+The service reconstructs context from stored steps and actions, but does not
+restore internal messages or volatile agent state (such as tasks, delegation
+budget, or pending questions). After the process stops, recovery is manual; an
+investigation without an associated action restarts in a new session. Approval
+names and the checkbox are self-reported and do not authenticate users.
 
-O projeto usa dados fictícios. Os agentes usam a configuração OpenAI do curso
-e estão desligados por omissão: ativá-los implica enviar ao fornecedor
-remoto o contexto e as consultas selecionadas pelas tools.
+The project uses synthetic data. Agents use the course's OpenAI configuration
+and are disabled by default: enabling them sends the context and tool-selected
+queries to the remote provider.

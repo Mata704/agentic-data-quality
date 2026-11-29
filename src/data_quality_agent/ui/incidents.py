@@ -32,13 +32,13 @@ def _render_actions(service: PipelineService, incident_id: str) -> None:
     actions = service.actions.list_actions(incident_id)
     if not actions:
         return
-    st.markdown("#### Ações automáticas")
-    st.caption("Pedidas pelo agente de remediação e permitidas pela política da pipeline (verificada em código).")
+    st.markdown("#### Automatic actions")
+    st.caption("Requested by the remediation agent and allowed by the pipeline policy (enforced in code).")
     st.dataframe(
         [
-            {"Ação": action.action, "Estado": action.status, "Sobre": action.source_run_id,
-             "Nova tentativa": action.result_run_id or "", "Pedida por": action.requested_by,
-             "Detalhe": action.detail}
+            {"Action": action.action, "Status": action.status, "Source run": action.source_run_id,
+             "New attempt": action.result_run_id or "", "Requested by": action.requested_by,
+             "Details": action.detail}
             for action in actions
         ],
         hide_index=True, width="stretch",
@@ -48,7 +48,7 @@ def _render_actions(service: PipelineService, incident_id: str) -> None:
         if action.status == "running" and not service.is_action_in_flight(action.action_id)
     ]
     if resumable:
-        if st.button("Retomar ações interrompidas", key=f"recover_actions_{incident_id}"):
+        if st.button("Resume interrupted actions", key=f"recover_actions_{incident_id}"):
             try:
                 recovered = service.recover_interrupted_actions(incident_id)
             except (PolicyDenied, ValueError, OSError) as error:
@@ -60,38 +60,38 @@ def _render_actions(service: PipelineService, incident_id: str) -> None:
                         st.session_state[NEXT_SELECTION_KEY] = workflow.latest_run_id
                 st.rerun()
     elif any(action.status == "running" for action in actions):
-        st.info("A ação está em curso. A equipa continuará a análise quando o resultado chegar.")
+        st.info("The action is in progress. The team will continue the analysis when the result is available.")
     held = service.actions.list_failed_records(incident_id)
     if held:
-        with st.expander(f"Registos falhados ({len(held)}) — SQLite de controlo; não são enviados aos agentes"):
+        with st.expander(f"Failed records ({len(held)}) — control SQLite; not sent to agents"):
             st.dataframe(
                 [
-                    {"Estado": item.status, "Tentativa": item.source_run_id, "Posição": item.position,
-                     "Regras falhadas": ", ".join(item.rule_ids), **item.record}
+                    {"Status": item.status, "Run": item.source_run_id, "Position": item.position,
+                     "Failed rules": ", ".join(item.rule_ids), **item.record}
                     for item in held
                 ],
                 hide_index=True, width="stretch",
             )
-            st.caption("Libertar/descartar altera apenas a classificação nesta tabela; não carrega dados no warehouse.")
+            st.caption("Releasing or discarding only changes the classification in this table; it does not load data into the warehouse.")
             for item in (record for record in held if record.status == "held"):
                 with st.form(f"request_failed_record_{incident_id}_{item.source_run_id}_{item.position}"):
                     target = st.selectbox(
-                        f"Decisão para a posição {item.position}",
+                        f"Decision for position {item.position}",
                         ("released", "discarded"),
-                        format_func=lambda value: "Libertar para revisão" if value == "released" else "Descartar",
+                        format_func=lambda value: "Release for review" if value == "released" else "Discard",
                     )
                     requester = st.text_input(
-                        "Solicitante", key=f"requester_{incident_id}_{item.source_run_id}_{item.position}",
+                        "Requester", key=f"requester_{incident_id}_{item.source_run_id}_{item.position}",
                     )
                     reason = st.text_input(
-                        "Motivo", key=f"request_reason_{incident_id}_{item.source_run_id}_{item.position}",
+                        "Reason", key=f"request_reason_{incident_id}_{item.source_run_id}_{item.position}",
                     )
                     attested = st.checkbox(
-                        "Confirmo que estou autenticado",
-                        help="A aplicação não verifica credenciais; esta caixa regista apenas a tua confirmação.",
+                        "I confirm that I am authenticated",
+                        help="The application does not verify credentials; this checkbox only records your confirmation.",
                         key=f"request_attested_{incident_id}_{item.source_run_id}_{item.position}",
                     )
-                    if st.form_submit_button("Pedir aprovação"):
+                    if st.form_submit_button("Request approval"):
                         try:
                             service.approvals.request(
                                 source_run_id=item.source_run_id, position=item.position,
@@ -107,32 +107,32 @@ def _render_actions(service: PipelineService, incident_id: str) -> None:
     if requests:
         st.dataframe(
             [
-                {"Pedido": request.approval_id, "Posição": request.position,
-                 "Destino": request.target_status, "Estado": request.status,
-                 "Solicitante": request.requested_by, "Solicitante confirmou": request.requester_attested,
-                 "Decisor": request.decided_by or "", "Decisor confirmou": request.decider_attested,
-                 "Motivo": request.reason}
+                {"Request": request.approval_id, "Position": request.position,
+                 "Target": request.target_status, "Status": request.status,
+                 "Requester": request.requested_by, "Requester confirmed": request.requester_attested,
+                 "Decision maker": request.decided_by or "", "Decision maker confirmed": request.decider_attested,
+                 "Reason": request.reason}
                 for request in requests
             ],
             hide_index=True, width="stretch",
         )
     pending = [request for request in requests if request.status == "pending"]
     if pending:
-        st.markdown("##### Pedidos de aprovação")
+        st.markdown("##### Approval requests")
         for request in pending:
             st.write(
-                f"Posição {request.position}: {request.target_status} — {request.reason} "
-                f"(pedido por {request.requested_by})"
+                f"Position {request.position}: {request.target_status} — {request.reason} "
+                f"(requested by {request.requested_by})"
             )
             with st.form(f"decide_approval_{request.approval_id}"):
-                decider = st.text_input("Aprovador", key=f"decider_{request.approval_id}")
+                decider = st.text_input("Approver", key=f"decider_{request.approval_id}")
                 attested = st.checkbox(
-                    "Confirmo que estou autenticado",
-                    help="A aplicação não verifica credenciais; esta caixa regista apenas a tua confirmação.",
+                    "I confirm that I am authenticated",
+                    help="The application does not verify credentials; this checkbox only records your confirmation.",
                     key=f"decider_attested_{request.approval_id}",
                 )
-                approve = st.form_submit_button("Aprovar e executar")
-                reject = st.form_submit_button("Rejeitar")
+                approve = st.form_submit_button("Approve and execute")
+                reject = st.form_submit_button("Reject")
                 if approve or reject:
                     try:
                         if approve:
@@ -157,13 +157,13 @@ def _render_rule_approvals(service: PipelineService, incident_id: str, pipeline_
         or (rule.kind == RuleKind.FRESHNESS and rule.maximum_delay_minutes is not None)
     ]
     if options:
-        st.markdown("#### Pedir alteração de regra")
+        st.markdown("#### Request a rule change")
         st.caption(
-            "Com aprovação, o limite aplica-se a novas execuções; as tentativas antigas mantêm as regras "
-            "originais. Repetir a investigação não volta a executar o lote."
+            "Once approved, the threshold applies to new runs; previous attempts retain their original rules. "
+            "Repeating the investigation does not rerun the batch."
         )
         rule_id = st.selectbox(
-            "Regra", [rule.rule_id for rule in options], key=f"rule_choice_{incident_id}",
+            "Rule", [rule.rule_id for rule in options], key=f"rule_choice_{incident_id}",
             format_func=lambda value: next(f"{rule.name} ({value})" for rule in options if rule.rule_id == value),
         )
         rule = next(rule for rule in options if rule.rule_id == rule_id)
@@ -172,17 +172,17 @@ def _render_rule_approvals(service: PipelineService, incident_id: str, pipeline_
         minimum, maximum = (1, 1000) if attribute == "minimum_count" else (0, 1440)
         with st.form(f"rule_change_request_{incident_id}"):
             proposed = st.number_input(
-                "Novo limite", min_value=minimum, max_value=maximum, value=current_value, step=1,
+                "New threshold", min_value=minimum, max_value=maximum, value=current_value, step=1,
                 key=f"rule_value_{incident_id}_{rule_id}_{current_value}",
             )
-            requester = st.text_input("Solicitante da alteração", key=f"rule_requester_{incident_id}")
-            reason = st.text_input("Justificação", key=f"rule_reason_{incident_id}")
+            requester = st.text_input("Requester", key=f"rule_requester_{incident_id}")
+            reason = st.text_input("Reason", key=f"rule_reason_{incident_id}")
             attested = st.checkbox(
-                "Confirmo que estou autenticado",
-                help="A aplicação não verifica credenciais; esta caixa regista apenas a tua confirmação.",
+                "I confirm that I am authenticated",
+                help="The application does not verify credentials; this checkbox only records your confirmation.",
                 key=f"rule_request_attested_{incident_id}",
             )
-            if st.form_submit_button("Pedir aprovação da alteração"):
+            if st.form_submit_button("Request approval for change"):
                 try:
                     service.rule_changes.request(
                         incident_id=incident_id, pipeline=pipeline, rule_id=rule.rule_id,
@@ -198,32 +198,32 @@ def _render_rule_approvals(service: PipelineService, incident_id: str, pipeline_
     if requests:
         st.dataframe(
             [
-                {"Pedido": request.approval_id, "Regra": request.rule_id, "Atributo": request.attribute,
-                 "Antes": request.previous_value, "Proposto": request.proposed_value, "Estado": request.status,
-                 "Solicitante": request.requested_by, "Solicitante confirmou": request.requester_attested,
-                 "Decisor": request.decided_by or "", "Decisor confirmou": request.decider_attested,
-                 "Motivo": request.reason}
+                {"Request": request.approval_id, "Rule": request.rule_id, "Attribute": request.attribute,
+                 "Previous": request.previous_value, "Proposed": request.proposed_value, "Status": request.status,
+                 "Requester": request.requested_by, "Requester confirmed": request.requester_attested,
+                 "Decision maker": request.decided_by or "", "Decision maker confirmed": request.decider_attested,
+                 "Reason": request.reason}
                 for request in requests
             ],
             hide_index=True, width="stretch",
         )
     pending = [request for request in requests if request.status == "pending"]
     if pending:
-        st.markdown("##### Pedidos de alteração pendentes")
+        st.markdown("##### Pending change requests")
         for request in pending:
             st.write(
                 f"{request.rule_id}.{request.attribute}: {request.previous_value} → "
-                f"{request.proposed_value} — {request.reason} (pedido por {request.requested_by})"
+                f"{request.proposed_value} — {request.reason} (requested by {request.requested_by})"
             )
             with st.form(f"decide_rule_change_{request.approval_id}"):
-                decider = st.text_input("Aprovador", key=f"rule_decider_{request.approval_id}")
+                decider = st.text_input("Approver", key=f"rule_decider_{request.approval_id}")
                 attested = st.checkbox(
-                    "Confirmo que estou autenticado",
-                    help="A aplicação não verifica credenciais; esta caixa regista apenas a tua confirmação.",
+                    "I confirm that I am authenticated",
+                    help="The application does not verify credentials; this checkbox only records your confirmation.",
                     key=f"rule_decider_attested_{request.approval_id}",
                 )
-                approve = st.form_submit_button("Aprovar alteração")
-                reject = st.form_submit_button("Rejeitar alteração")
+                approve = st.form_submit_button("Approve change")
+                reject = st.form_submit_button("Reject change")
                 if approve or reject:
                     try:
                         if approve:
@@ -267,42 +267,41 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
     incident = service.incidents.get_for_run(result.run_id)
     if incident is None:
         return
-    st.markdown("#### Centro de intervenção")
-    st.caption(f"Incidente `{incident.incident_id}` · estado `{incident.status}`")
+    st.markdown("#### Remediation center")
+    st.caption(f"Incident `{incident.incident_id}` · status `{incident.status}`")
     st.caption(
-        "Corrige o lote, acompanha a investigação ou os pedidos de aprovação. "
-        "Solicitante e decisor devem ser diferentes; a confirmação por checkbox não autentica identidades."
+        "Correct the batch, monitor the investigation, or review approval requests. "
+        "The requester and decision maker must be different; checkbox confirmation does not authenticate identities."
     )
     needs_correction = incident.status in {"awaiting_correction", "unresolved"}
     if needs_correction:
-        st.info("A investigação terminou. É necessária uma correção manual do lote para iniciar uma nova tentativa.")
+        st.info("The investigation is complete. A manual batch correction is required to start a new attempt.")
     attempts = service.incidents.list_attempts(incident.incident_id)
-    with st.expander(f"Tentativas do incidente ({len(attempts)})"):
+    with st.expander(f"Incident attempts ({len(attempts)})"):
         st.dataframe(
             [
-                {"Execução": attempt.run_id, "Resultado": attempt.status,
-                 "Qualidade": attempt.quality_status.value, "Registos": attempt.record_count}
+                {"Run": attempt.run_id, "Result": attempt.status,
+                 "Quality": attempt.quality_status.value, "Records": attempt.record_count}
                 for attempt in attempts
             ],
             hide_index=True, width="stretch",
         )
-    with st.expander("Ações automáticas, quarentena e aprovações de linhas"):
+    with st.expander("Automatic actions, quarantine, and record approvals"):
         if not service.actions.list_actions(incident.incident_id):
-            st.info("Ainda não existem ações. Só a remediação pode pedi-las, sujeita à política em código.")
+            st.info("There are no actions yet. Only the remediation agent can request them, subject to the policy enforced in code.")
         _render_actions(service, incident.incident_id)
-    with st.expander("Alterações de regras e aprovações"):
+    with st.expander("Rule changes and approvals"):
         _render_rule_approvals(service, incident.incident_id, result.pipeline_id)
     latest = service.runs.get_run(incident.latest_run_id)
     if latest is None:
-        st.info("A tentativa mais recente está em processamento.")
+        st.info("The latest attempt is being processed.")
         return
     changed_thresholds = _rule_threshold_changes_since_run(service, latest)
     if changed_thresholds:
         st.warning(
-            "Esta tentativa usou limites anteriores: " + "; ".join(changed_thresholds) + ". "
-            "Iniciar/repetir a investigação analisa os resultados guardados e não reavalia o lote. "
-            "Para aplicar os limites aprovados, inicia uma nova execução da pipeline; ela ficará "
-            "registada como uma execução distinta."
+            "This attempt used previous thresholds: " + "; ".join(changed_thresholds) + ". "
+            "Starting or repeating the investigation analyzes saved results and does not re-evaluate the batch. "
+            "To apply approved thresholds, start a new pipeline run; it will be recorded as a separate run."
         )
 
     completed_action_session = service.incidents.waiting_session_for_result(incident.incident_id, latest.run_id)
@@ -316,12 +315,12 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
     )
     busy = incident.status in ("investigating", "correcting", "waiting_for_action")
     if incident.status == "resolved":
-        st.success("Incidente resolvido: o lote passou nas regras e o carregamento foi verificado.")
+        st.success("Incident resolved: the batch passed the rules and loading was verified.")
         return
 
-    with st.expander("Iniciar ou repetir investigação", expanded=False):
+    with st.expander("Start or repeat investigation", expanded=False):
         if retained_model:
-            st.caption(f"Modelo da investigação em retoma: `{retained_model.removeprefix('openai:')}`")
+            st.caption(f"Model selected for the resumed investigation: `{retained_model.removeprefix('openai:')}`")
             model_name = retained_model.removeprefix("openai:")
         else:
             model_name = select_model(
@@ -336,7 +335,7 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
             and not any(service.is_action_in_flight(action.action_id)
                         for action in service.actions.list_actions(incident.incident_id))
         ):
-            if st.button("Retomar análise após ação concluída", key=f"resume_result_{incident.incident_id}"):
+            if st.button("Resume analysis after action completes", key=f"resume_result_{incident.incident_id}"):
                 try:
                     service.analyze(latest.run_id, configured_model(model_name))
                 except (AgentExecutionError, OSError, ValueError) as error:
@@ -349,7 +348,7 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
             for attempt in attempts
             for session in service.incidents.list_sessions(attempt.run_id)
         ):
-            if st.button("Retomar investigação interrompida", key=f"recover_session_{incident.incident_id}"):
+            if st.button("Resume interrupted investigation", key=f"recover_session_{incident.incident_id}"):
                 try:
                     service.recover_stale_investigation(incident.incident_id)
                 except PolicyDenied as error:
@@ -357,11 +356,11 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
                 else:
                     st.rerun()
 
-        if st.button("Iniciar ou repetir investigação", disabled=busy, key=f"analyze_{incident.incident_id}"):
+        if st.button("Start or repeat investigation", disabled=busy, key=f"analyze_{incident.incident_id}"):
             try:
                 service.analyze(
                     latest.run_id, configured_model(model_name),
-                    on_event=_progress(service, "Investigação do incidente", latest.events),
+                    on_event=_progress(service, "Incident investigation", latest.events),
                 )
             except AgentExecutionError as error:
                 st.session_state["execution_error"] = str(error)
@@ -373,43 +372,43 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
             st.rerun()
 
     if latest.pipeline_status == PipelineStatus.SUCCEEDED:
-        st.info("O lote já foi carregado. Repete apenas a investigação/verificação, sem duplicar a entrega.")
+        st.info("The batch has already been loaded. Repeat only the investigation or verification; delivery will not be duplicated.")
         return
     if busy:
-        st.info("Aguarda a operação em curso antes de submeter outra correção.")
+        st.info("Wait for the current operation to finish before submitting another correction.")
         return
 
-    with st.expander("Submeter correção manual", expanded=needs_correction):
+    with st.expander("Submit a manual correction", expanded=needs_correction):
         st.caption(
-            "Uma nova tentativa preserva o histórico e as regras originais. "
-            "As falhas sintéticas do cenário não são novamente injetadas. Limite: 1 MB."
+            "A new attempt preserves the history and original rules. "
+            "Synthetic scenario faults are not injected again. Limit: 1 MB."
         )
         with st.form(f"correction_{incident.incident_id}_{latest.run_id}"):
-            uploaded = st.file_uploader("Ficheiro JSON corrigido (opcional)", type=["json"])
+            uploaded = st.file_uploader("Corrected JSON file (optional)", type=["json"])
             payload = st.text_area(
-                "Lote corrigido (JSON)",
+                "Corrected batch (JSON)",
                 value=json.dumps(latest.input_records, indent=2, ensure_ascii=False), height=240,
                 key=f"corrected_batch_{latest.run_id}",
             )
-            reason = st.text_input("Motivo da correção", key=f"correction_reason_{latest.run_id}")
-            submitted = st.form_submit_button("Validar e reprocessar correção", type="primary")
+            reason = st.text_input("Correction reason", key=f"correction_reason_{latest.run_id}")
+            submitted = st.form_submit_button("Validate and reprocess correction", type="primary")
     if not submitted:
         return
     try:
         if uploaded is not None:
             if uploaded.size > MAX_BATCH_BYTES:
-                raise ValueError("O lote corrigido excede o limite de 1 MB.")
+                raise ValueError("The corrected batch exceeds the 1 MB limit.")
             payload = uploaded.getvalue().decode("utf-8-sig")
         corrected = service.correct(
             latest.run_id, payload, reason,
             agent_model=configured_model(model_name),
-            on_event=_progress(service, "Correção do incidente"),
+            on_event=_progress(service, "Incident correction"),
         )
     except AgentExecutionError as error:
         st.session_state["execution_error"] = str(error)
         st.session_state[NEXT_SELECTION_KEY] = error.run_id
     except (OSError, ValueError) as error:
-        st.error(f"A correção não terminou: {error}")
+        st.error(f"The correction did not finish: {error}")
         return
     else:
         st.session_state[NEXT_SELECTION_KEY] = corrected.run_id

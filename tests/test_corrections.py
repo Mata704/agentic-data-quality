@@ -35,7 +35,7 @@ def test_corrections_preserve_the_incident_history_and_original_rules(
         original.run_id, rejected.run_id, corrected.run_id,
     ]
     assert service.runs.get_output(original.run_id) == service.runs.get_output(rejected.run_id) == []
-    with pytest.raises(ValueError, match="já foi carregado"):
+    with pytest.raises(ValueError, match="already been loaded"):
         service.correct(corrected.run_id, json.dumps(records), "Não duplicar a entrega.")
 
 
@@ -76,10 +76,10 @@ def test_empty_batch_stays_blocked_and_stale_attempts_are_rejected(tmp_path: Pat
     empty = service.correct(original.run_id, "[]", "Origem enviou lote vazio.")
     assert empty.pipeline_status.value == "blocked"
     assert service.incidents.get_for_run(empty.run_id).status == "awaiting_correction"
-    with pytest.raises(ValueError, match="mais recente"):
+    with pytest.raises(ValueError, match="latest attempt"):
         service.correct(original.run_id, "[]", "Tentativa desatualizada.")
     service.incidents.claim_correction(service.incidents.get_for_run(empty.run_id))
-    with pytest.raises(ValueError, match="em processamento"):
+    with pytest.raises(ValueError, match="being processed"):
         service.correct(empty.run_id, "[]", "Não iniciar duas correções.")
 
 

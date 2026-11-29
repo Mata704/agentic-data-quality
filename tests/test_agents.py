@@ -1139,7 +1139,7 @@ def test_repeated_failed_actions_stop_after_three_in_same_session(tmp_path: Path
     assert workflow.status == "unresolved"
     [session] = service.incidents.list_sessions(source.run_id)
     assert session.status == "completed"
-    assert "Limite de 3 ações" in session.outcome["summary"]
+    assert "Limit of 3 automatic actions" in session.outcome["summary"]
     actions = service.actions.list_actions(source.run_id)
     assert len(actions) == 3
     assert all(action.session_id == session.session_id and action.status == "executed" for action in actions)
@@ -1409,7 +1409,7 @@ def test_stale_investigation_keeps_its_selected_model_after_restart(tmp_path: Pa
         connection.execute("UPDATE agent_sessions SET active_since = '2000-01-01T00:00:00+00:00'")
     service = PipelineService(path)
     service.recover_stale_investigation(failed.run_id)
-    with pytest.raises(ValueError, match="modelo original"):
+    with pytest.raises(ValueError, match="original model"):
         service.analyze(failed.run_id, "openai:gpt-4.1-nano")
 
     original_init = AgentTeam.__init__
@@ -1439,6 +1439,6 @@ def test_action_resume_rejects_a_different_model(tmp_path: Path) -> None:
         connection.execute("UPDATE agent_sessions SET status = 'waiting' WHERE session_id = 'waiting-model'")
         connection.execute("UPDATE incident_workflows SET status = 'waiting_for_action'")
     service = PipelineService(service.database.path)
-    with pytest.raises(ValueError, match="modelo original"):
+    with pytest.raises(ValueError, match="original model"):
         service.analyze(failed.run_id, "openai:gpt-4.1-nano")
     assert service.incidents.session_model("waiting-model") == "openai:gpt-4.1"

@@ -32,7 +32,7 @@ _EVALUATION_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dat
 class _EvaluationJob:
     future: Future[tuple[str, str | None]]
     progress: Queue[str]
-    latest_message: str = "A iniciar a avaliação…"
+    latest_message: str = "Starting evaluation…"
 
 
 def _run_evaluation(
@@ -190,12 +190,11 @@ def _build_evaluation_logs(
         ],
         "cases": cases,
         "notice": (
-            "Inclui a especificação e configuração do cenário, resultados, etapas, findings, incidentes, "
-            "ações, chamadas às ferramentas com resumos sanitizados dos resultados, passos dos agentes "
-            "e telemetria disponíveis. Não inclui "
-            "prompts/respostas brutas do modelo nem valores dos registos em quarentena; estes últimos "
-            "são representados por posição, regras, estado e ligações a duplicados exatos. Cenários antigos "
-            "sem snapshot guardado usam a definição atual, assinalada em scenario_context_source."
+            "Includes the scenario specification and configuration, results, stages, findings, incidents, "
+            "actions, tool calls with sanitized result summaries, agent steps, and available telemetry. "
+            "Does not include raw model prompts or responses, or quarantined record values; those are "
+            "represented by position, rules, status, and exact-duplicate links. Older scenarios without "
+            "a saved snapshot use the current definition, indicated by scenario_context_source."
         ),
     }, indent=2, ensure_ascii=False)
 
@@ -222,14 +221,14 @@ def _show_evaluation_progress(job: _EvaluationJob) -> None:
     try:
         evaluation_id, comparison_error = job.future.result()
     except (OSError, ValueError, sqlite3.Error) as error:
-        label = "A avaliação não terminou."
+        label = "The evaluation did not finish."
         status.update(label=label, state="error")
         st.session_state[_EVALUATION_STATUS_KEY] = (label, "error", str(error))
     else:
         st.session_state["selected_evaluation"] = evaluation_id
         st.session_state[_HIDE_PREVIOUS_EVALUATION_KEY] = False
         if comparison_error:
-            label = "A comparação foi interrompida; consulta o relatório parcial."
+            label = "The comparison was interrupted; review the partial report."
             status.update(
                 label=label,
                 state="error",
@@ -237,7 +236,7 @@ def _show_evaluation_progress(job: _EvaluationJob) -> None:
             )
             st.session_state[_EVALUATION_STATUS_KEY] = (label, "error", comparison_error)
         else:
-            label = "Avaliação concluída."
+            label = "Evaluation complete."
             status.update(label=label, state="complete", expanded=False)
             st.session_state[_EVALUATION_STATUS_KEY] = (label, "complete", None)
     finally:
@@ -246,47 +245,47 @@ def _show_evaluation_progress(job: _EvaluationJob) -> None:
 
 
 def render_evaluations(service: PipelineService) -> None:
-    st.header("Avaliação")
+    st.header("Evaluations")
     st.caption(
-        "Espaço separado para testar cenários, analisar resultados e comparar com as expectativas. "
-        "As bases de cada caso ficam separadas das execuções operacionais."
+        "A separate workspace for testing scenarios, reviewing results, and comparing them with expectations. "
+        "Each case uses a database isolated from operational runs."
     )
     repository = EvaluationRepository(service.database)
     cases = load_cases()
     with st.container(border=True):
-        st.markdown("#### Preparar avaliação")
+        st.markdown("#### Set up an evaluation")
         if st.session_state.get(_EVALUATION_JOB_KEY) is not None:
-            st.info("Avaliação em curso em segundo plano; o resultado anterior está oculto.")
+            st.info("Evaluation is running in the background; the previous result is hidden.")
         else:
             selected = st.multiselect(
-                "Cenários a avaliar", [case.scenario_id for case in cases],
+                "Scenarios to evaluate", [case.scenario_id for case in cases],
                 default=[case.scenario_id for case in cases], key="evaluation_cases",
             )
             selected_models = st.multiselect(
-                "Modelos OpenAI", SUGGESTED_MODELS, default=[DEFAULT_MODEL], key="evaluation_models",
+                "OpenAI models", SUGGESTED_MODELS, default=[DEFAULT_MODEL], key="evaluation_models",
                 help=(
-                    "gpt-6-luna é o predefinido e a opção económica para tarefas focadas; "
-                    "gpt-4.1-mini continua disponível; gpt-6.2-sol oferece maior capacidade."
+                    "gpt-6-luna is the default and economical option for focused tasks; "
+                    "gpt-4.1-mini remains available; gpt-6.2-sol offers greater capability."
                 ),
             )
             custom_models = st.text_input(
-                "Outros modelos (opcional)", key="evaluation_custom_models",
-                help="Identificadores OpenAI separados por vírgulas.",
+                "Other models (optional)", key="evaluation_custom_models",
+                help="OpenAI model identifiers, separated by commas.",
             )
             st.caption(
-                "Escolhe entre um e três modelos. Os agentes são avaliados nos mesmos cenários; "
-                "as chamadas podem consumir tokens e ter custos."
+                "Choose one to three models. Agents are evaluated on the same scenarios; "
+                "requests may use tokens and incur costs."
             )
-            if st.button("Executar avaliação", type="primary", key="execute_evaluation"):
+            if st.button("Run evaluation", type="primary", key="execute_evaluation"):
                 if not selected:
-                    st.error("Seleciona pelo menos um cenário.")
+                    st.error("Select at least one scenario.")
                 else:
                     try:
                         names = [
                             *selected_models, *(name.strip() for name in custom_models.split(",") if name.strip()),
                         ]
                         if not 1 <= len(names) <= 3 or len(set(names)) != len(names):
-                            raise ValueError("Seleciona entre um e três modelos distintos.")
+                            raise ValueError("Select between one and three distinct models.")
                         models = [configured_model(name) for name in names]
                         progress: Queue[str] = Queue()
                         future = _EVALUATION_EXECUTOR.submit(
@@ -298,7 +297,7 @@ def render_evaluations(service: PipelineService) -> None:
                             progress,
                         )
                     except (OSError, ValueError, sqlite3.Error, RuntimeError) as error:
-                        st.error(f"A avaliação não terminou: {error}")
+                        st.error(f"The evaluation did not finish: {error}")
                     else:
                         st.session_state.pop(_EVALUATION_STATUS_KEY, None)
                         st.session_state.pop("selected_evaluation", None)
@@ -319,28 +318,30 @@ def render_evaluations(service: PipelineService) -> None:
 
     history = repository.list_reports()
     if not history:
-        st.info("Ainda não existem avaliações guardadas.")
+        st.info("There are no saved evaluations yet.")
         return
     by_id = dict(history)
     if st.session_state.get("selected_evaluation") not in by_id:
         st.session_state.pop("selected_evaluation", None)
     hide_previous = st.session_state.get(_HIDE_PREVIOUS_EVALUATION_KEY, False)
     evaluation_id = st.selectbox(
-        "Histórico de avaliações", list(by_id), key="selected_evaluation",
+        "Evaluation history", list(by_id), key="selected_evaluation",
         index=None if hide_previous else 0,
-        format_func=lambda value: f"{by_id[value].started_at.astimezone():%d/%m %H:%M:%S} · {value[:8]}",
+        format_func=lambda value: (
+            by_id[value].started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S") + f" · {value[:8]}"
+        ),
     )
     if evaluation_id is None:
-        st.info("O resultado anterior foi limpo; escolhe uma avaliação no histórico para voltar a consultá-la.")
+        st.info("The previous result was cleared. Select an evaluation from the history to view it again.")
         return
     st.session_state[_HIDE_PREVIOUS_EVALUATION_KEY] = False
     saved = by_id[evaluation_id]
     st.download_button(
-        "Descarregar relatório de avaliação", saved.model_dump_json(indent=2),
+        "Download evaluation report", saved.model_dump_json(indent=2),
         file_name=f"evaluation-{evaluation_id}.json", mime="application/json", key="evaluation_download",
     )
     st.download_button(
-        "Descarregar logs completos da avaliação",
+        "Download full evaluation logs",
         _build_evaluation_logs(saved, evaluation_id),
         file_name=f"evaluation-{evaluation_id}-logs.json",
         mime="application/json",
@@ -348,35 +349,35 @@ def render_evaluations(service: PipelineService) -> None:
     )
     if isinstance(saved, EvaluationComparison):
         if saved.error:
-            st.error(f"Comparação interrompida: {saved.error}")
+            st.error(f"Comparison interrupted: {saved.error}")
         if not saved.reports:
-            st.info("Nenhum modelo concluiu uma avaliação.")
+            st.info("No model completed an evaluation.")
             return
-        st.markdown("#### Comparação entre modelos")
+        st.markdown("#### Model comparison")
         st.dataframe([
             {
-                "Modelo": item.model_name, "Aprovados": item.passed_cases, "Reprovados": item.failed_cases,
-                "Casos executados": len(item.results),
-                "Duração": format_duration((item.finished_at - item.started_at).total_seconds()),
-                "Pedidos": sum(len(result.model_calls) for result in item.results),
-                "Tokens entrada": _tokens(
+                "Model": item.model_name, "Passed": item.passed_cases, "Failed": item.failed_cases,
+                "Cases run": len(item.results),
+                "Duration": format_duration((item.finished_at - item.started_at).total_seconds()),
+                "Requests": sum(len(result.model_calls) for result in item.results),
+                "Input tokens": _tokens(
                     [call for result in item.results for call in result.model_calls], "input_tokens",
                 ),
-                "Tokens saída": _tokens(
+                "Output tokens": _tokens(
                     [call for result in item.results for call in result.model_calls], "output_tokens",
                 ),
             } for item in saved.reports
         ], hide_index=True, width="stretch")
         st.dataframe([
             {
-                "Modelo": item.model_name, "Cenário": result.scenario_id, "Verificação": check.name,
-                "Passou": check.passed, "Esperado": str(check.expected), "Observado": str(check.actual),
+                "Model": item.model_name, "Scenario": result.scenario_id, "Check": check.name,
+                "Passed": check.passed, "Expected": str(check.expected), "Observed": str(check.actual),
             }
             for item in saved.reports for result in item.results for check in result.checks
         ], hide_index=True, width="stretch")
         report_index = st.selectbox(
-            "Detalhe do modelo", range(len(saved.reports)), key=f"comparison_model_{evaluation_id}",
-            format_func=lambda index: saved.reports[index].model_name or "sem modelo",
+            "Model details", range(len(saved.reports)), key=f"comparison_model_{evaluation_id}",
+            format_func=lambda index: saved.reports[index].model_name or "No model",
         )
         report = saved.reports[report_index]
     else:
@@ -386,76 +387,76 @@ def render_evaluations(service: PipelineService) -> None:
 
 def _render_report(report: EvaluationReport, evaluation_id: str) -> None:
     cards = st.columns(4)
-    cards[0].metric("Casos aprovados", report.passed_cases)
-    cards[1].metric("Casos reprovados", report.failed_cases)
-    cards[2].metric("Taxa de aprovação", f"{report.passed_cases / len(report.results):.0%}" if report.results else "N/D")
-    cards[3].metric("Duração da avaliação", format_duration((report.finished_at - report.started_at).total_seconds()))
+    cards[0].metric("Passed cases", report.passed_cases)
+    cards[1].metric("Failed cases", report.failed_cases)
+    cards[2].metric("Pass rate", f"{report.passed_cases / len(report.results):.0%}" if report.results else "N/A")
+    cards[3].metric("Evaluation duration", format_duration((report.finished_at - report.started_at).total_seconds()))
     if report.failed_cases:
-        st.warning("Há casos que não cumprem as expectativas. Consulta o detalhe e os logs.")
+        st.warning("Some cases did not meet expectations. Review the details and logs.")
     else:
-        st.success("Todos os casos selecionados passaram.")
+        st.success("All selected cases passed.")
     st.caption(
-        f"Modo: {report.mode} · modelo: {report.model_name or 'sem modelo'} · "
-        "Não é uma pontuação semântica do diagnóstico."
+        f"Mode: {report.mode} · model: {report.model_name or 'No model'} · "
+        "This is not a semantic score of the diagnosis."
     )
     st.dataframe([
         {
-            "Cenário": result.scenario_id, "Aprovado": result.passed,
-            "Duração": format_duration(result.duration_ms / 1000) if result.duration_ms is not None else "N/D",
-            "Verificações falhadas": sum(not check.passed for check in result.checks),
-            "Retries de validação": sum(d.kind == "validation_retry" for d in result.agent_diagnostics),
-            "Pedidos ao modelo": len(result.model_calls), "Erro": result.error_type,
+            "Scenario": result.scenario_id, "Passed": result.passed,
+            "Duration": format_duration(result.duration_ms / 1000) if result.duration_ms is not None else "N/A",
+            "Failed checks": sum(not check.passed for check in result.checks),
+            "Validation retries": sum(d.kind == "validation_retry" for d in result.agent_diagnostics),
+            "Model requests": len(result.model_calls), "Error": result.error_type,
         }
         for result in report.results
     ], hide_index=True, width="stretch")
-    with st.expander("Consumo de todos os casos"):
+    with st.expander("Usage across all cases"):
         render_usage(
             [call for result in report.results for call in result.model_calls],
             key=f"evaluation_{evaluation_id}",
         )
     if not report.results:
-        st.info("Não há resultados de casos para este modelo.")
+        st.info("There are no case results for this model.")
         return
     case_id = st.selectbox(
-        "Detalhe do caso", [result.scenario_id for result in report.results],
+        "Case details", [result.scenario_id for result in report.results],
         key=f"evaluation_case_{evaluation_id}",
     )
     result = next(result for result in report.results if result.scenario_id == case_id)
     st.dataframe([
         {
-            "Verificação": check.name, "Passou": check.passed,
-            "Esperado": str(check.expected), "Observado": str(check.actual),
+            "Check": check.name, "Passed": check.passed,
+            "Expected": str(check.expected), "Observed": str(check.actual),
         }
         for check in result.checks
     ], hide_index=True, width="stretch")
     if result.error_type:
         st.warning(
-            f"Este caso foi contado como reprovado ({result.error_type}); a comparação prosseguiu."
+            f"This case was counted as failed ({result.error_type}); the comparison continued."
         )
         if result.error_message:
             st.caption(result.error_message)
     if result.agent_diagnostics:
-        with st.expander("Diagnósticos dos agentes"):
+        with st.expander("Agent diagnostics"):
             st.dataframe([
                 {
-                    "Agente": diagnostic.agent,
-                    "Evento": (
-                        "Retry de validação"
-                        if diagnostic.kind == "validation_retry" else "Erro do modelo"
+                    "Agent": diagnostic.agent,
+                    "Event": (
+                        "Validation retry"
+                        if diagnostic.kind == "validation_retry" else "Model error"
                     ),
-                    "Tentativa": diagnostic.attempt_run_id,
-                    "Hora": diagnostic.timestamp.isoformat(),
-                    "Motivo": diagnostic.message,
+                    "Attempt": diagnostic.attempt_run_id,
+                    "Time": diagnostic.timestamp.isoformat(),
+                    "Reason": diagnostic.message,
                 }
                 for diagnostic in result.agent_diagnostics
             ], hide_index=True, width="stretch")
     if result.control_database is None or not Path(result.control_database).is_file():
-        st.info("Os dados detalhados deste caso não estão disponíveis; o relatório e a telemetria mantêm-se guardados.")
+        st.info("Detailed data for this case is unavailable; the report and telemetry are still saved.")
         return
     case_service = PipelineService(result.control_database)
     if result.run_id is not None:
         ids = incident_run_ids(case_service, result.run_id)
-        with st.expander("Logs e auditoria do caso", expanded=not result.passed):
+        with st.expander("Case logs and audit", expanded=not result.passed):
             render_logs(case_service, ids, key=f"eval_{evaluation_id}_{case_id}")
-        with st.expander("Agentes e tokens do caso"):
+        with st.expander("Case agents and tokens"):
             render_agents(case_service, ids, key=f"eval_{evaluation_id}_{case_id}")
