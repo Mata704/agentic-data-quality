@@ -8,12 +8,10 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from data_quality_agent.constants import MAX_ACTIONS_PER_SESSION as MAX_ACTIONS_PER_SESSION
 from data_quality_agent.harness.policies import PolicyDenied
 from data_quality_agent.persistence.database import Database
 from data_quality_agent.persistence.models import ActionName, FailedRecord, IncidentAction
-
-MAX_ACTIONS_PER_SESSION = 3
-
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()

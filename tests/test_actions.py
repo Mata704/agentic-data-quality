@@ -104,7 +104,7 @@ def test_retry_budget_and_kind_come_from_the_pipeline_policy(tmp_path: Path) -> 
     service = PipelineService(tmp_path / "history.sqlite3")
     run_id = investigating(service, "source_unavailable.json")
     run = service.runs.get_run(run_id)
-    pipeline = service._stored_pipeline(run_id)
+    pipeline = service.action_service._stored_pipeline(run_id)
     assert run is not None and pipeline is not None
     fresh_snapshot = datetime.now(timezone.utc).isoformat()
     with pytest.raises(PolicyDenied, match="2 automatic retries"):
@@ -207,8 +207,8 @@ def test_interrupted_action_recovery_reuses_the_same_run_and_delivery(tmp_path: 
     with pytest.raises(PolicyDenied, match="still active"):
         service.recover_interrupted_actions(source_id)
     execution_id = service.actions.execution_run_id(action_id)
-    pipeline = service._stored_pipeline(source_id)
-    scenario = service._bundled_scenario(source.scenario_id).model_copy(update={"faults": []})
+    pipeline = service.action_service._stored_pipeline(source_id)
+    scenario = service.action_service._bundled_scenario(source.scenario_id).model_copy(update={"faults": []})
     result = service._run(
         scenario, pipeline, incident_id=source_id, reason="Interrupted action simulation.",
         destination_path=source.destination, run_id=execution_id,

@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
+from data_quality_agent.constants import MAX_MEMORY_CONTENT_LENGTH
 from data_quality_agent.harness.hooks import contains_personal_data
 from data_quality_agent.harness.policies import PolicyDenied
 from data_quality_agent.persistence.database import Database
@@ -28,7 +29,7 @@ class MemoryRepository:
         summary = self.runs.get_summary(run_id)
         if summary is None:
             raise PolicyDenied("Memory can only be linked to a known pipeline run.")
-        if not content.strip() or len(content) > 500:
+        if not content.strip() or len(content) > MAX_MEMORY_CONTENT_LENGTH:
             raise ValueError("Memory must contain 1 to 500 characters.")
         if not 1 <= valid_days <= 365:
             raise ValueError("Memory validity must be between 1 and 365 days.")
@@ -106,7 +107,7 @@ class MemoryRepository:
         invalidated_by_type: Literal["agent", "user"], run_id: str | None = None,
         source_ref: str | None = None, call_id: int | None = None,
     ) -> IncidentMemory:
-        if not reason.strip() or len(reason) > 500:
+        if not reason.strip() or len(reason) > MAX_MEMORY_CONTENT_LENGTH:
             raise ValueError("An invalidation reason of 1 to 500 characters is required.")
         if not invalidated_by.strip() or len(invalidated_by) > 100:
             raise ValueError("An invalidation author of 1 to 100 characters is required.")

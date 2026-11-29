@@ -28,6 +28,17 @@ from data_quality_agent.ui.view_model import RunTracker, StepState, group_runs, 
 APP_PATH = Path(__file__).parents[1] / "src" / "data_quality_agent" / "ui" / "app.py"
 
 
+def test_internal_screens_do_not_enable_streamlit_multipage_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from streamlit.runtime.pages_manager import PagesManager
+
+    monkeypatch.setattr(PagesManager, "uses_pages_directory", None)
+    PagesManager(str(APP_PATH))
+
+    assert PagesManager.uses_pages_directory is False
+
+
 @pytest.fixture
 def ui_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)

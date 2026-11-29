@@ -189,16 +189,69 @@ flowchart TB
 | Evaluation | Cases with typed checks for cause/evidence/uncertainty and trajectory, split into `development` and `held_out`, with up to three models compared; free-form text quality and broader comparison remain pending. |
 | UI and observability | Streamlit, persisted events/logs, history, telemetry, and local approval interface. |
 
+### Current service and frontend organization
+
+The application uses class-based services independently of Streamlit.
+`PipelineService` remains the public facade in `service.py`, composing
+`ActionService` and `InvestigationService`. Repository initialization, pipeline
+execution, manual corrections, and cleanup remain in the facade; the composed
+services own automatic actions/recovery and investigation/checkpoints.
+
+The frontend is organized by presentation responsibility:
+
+```text
+src/data_quality_agent/
+  constants.py
+  service.py
+  services/
+    actions.py
+    investigation.py
+  harness/
+    team.py
+    evidence.py
+    memory.py
+  evaluation/
+    runner.py
+    checks.py
+  ui/
+    app.py
+    constants.py
+    forms.py
+    components.py
+    screens/
+      workspace.py
+      runs.py
+      memory.py
+    dialogs/
+      new_run.py
+      cleanup.py
+    presentation/
+      styles.py
+      graph.py
+      activity.py
+      runs.py
+```
+
+The remaining simulator, persistence, tools, and MCP modules retain their
+responsibilities. Shared constants replace duplicated paths and limits without
+making them configurable. The existing service import and component exports
+remain supported. Internal helper imports and test monkeypatches follow their
+new owning modules.
+
+Internal screens use `screens/`, not Streamlit's reserved `pages/` directory,
+so module filenames do not appear as extra navigation entries.
+
 ### Intended code organization
 
 This is the target structure. `simulator/`, `persistence/`, `tools/`, `mcp/`,
-`runbooks/` (inside the package so it ships with it), `ui/`, `service.py`, and
-`context.py` already exist:
+`runbooks/` (inside the package so it ships with it), `ui/`, `services/`,
+`service.py`, and `context.py` already exist. The broader structure below is
+still a target, not a requirement to create empty folders:
 
 ```text
 agentic-data-quality/
 ├── README.md
-├── proposta-arquitetura.md
+├── architecture-proposal.md
 ├── pyproject.toml
 ├── uv.lock
 ├── .env_example

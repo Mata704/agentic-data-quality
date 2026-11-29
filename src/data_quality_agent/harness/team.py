@@ -20,7 +20,10 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 from data_quality_agent.context import incident_brief
 from data_quality_agent.harness import SPECIALISTS, orchestrator
-from data_quality_agent.harness.hooks import contains_personal_data
+from data_quality_agent.harness.evidence import (
+    evidence_refs, relevant_platform_tools, result_without_tool_refs, source_status_handoff,
+)
+from data_quality_agent.harness.memory import IncidentMemoryWriter
 from data_quality_agent.harness.recovery import recovery_verified
 from data_quality_agent.harness.model import (
     INVESTIGATION_TIMEOUT_SECONDS,
@@ -41,10 +44,9 @@ from data_quality_agent.harness.specialists import (
     check_report,
 )
 from data_quality_agent.persistence.audit import AuditRepository
-from data_quality_agent.persistence.memory import MemoryRepository
 from data_quality_agent.persistence.repository import RunRepository
 from data_quality_agent.persistence.telemetry import TelemetryRepository
-from data_quality_agent.simulator.models import QualityStatus, RuleKind
+from data_quality_agent.simulator.models import QualityStatus
 from data_quality_agent.tools import DataQualityTools, PlatformClient, ToolGateway, tools_for
 from data_quality_agent.tools.actions import ActionExecutor, RemediationActions
 from data_quality_agent.tools.catalog import ToolSpec
@@ -58,20 +60,6 @@ class AgentExecutionError(RuntimeError):
     def __init__(self, run_id: str, message: str) -> None:
         super().__init__(message)
         self.run_id = run_id
-
-
-def evidence_refs(value: Any) -> set[str]:
-    refs: set[str] = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in ("ref", "tool_ref") and isinstance(item, str):
-                refs.add(item)
-            else:
-                refs.update(evidence_refs(item))
-    elif isinstance(value, list):
-        for item in value:
-            refs.update(evidence_refs(item))
-    return refs
 
 
 class AgentTeam:
@@ -88,6 +76,7 @@ class AgentTeam:
         self.platform = platform
         self.run_id = run_id
         self.on_step = on_step
+        self.memory = IncidentMemoryWriter(runs, on_step)
         self.usage = RunUsage()
         self.delegations = 0
         self.reports: list[SpecialistOutput] = []
@@ -174,76 +163,10 @@ class AgentTeam:
         return agent
 
     def _relevant_platform_tools(self, role: AgentRole) -> set[str] | None:
-        """Return the MCP tools relevant to this attempt; None keeps the full set if it is unknown."""
-        incident = self.runs.get_incident(self.run_id)
-        if incident is None:
-            return None
-        if role == "remediation":
-            return set()
-        if incident.kind == "pipeline_failure":
-            return {"get_source_status", "list_upstream_incidents"}
-        if incident.kind != "data_quality":
-            return None
-
-        summary = self.runs.get_summary(self.run_id)
-        pipeline = (
-            self.runs.get_pipeline(summary.pipeline_id, summary.pipeline_version)
-            if summary is not None else None
-        )
-        if pipeline is None:
-            return None
-        rules = {rule.rule_id: rule.kind for rule in pipeline.rules}
-        failed_rules = set(incident.failed_rule_ids)
-        if not failed_rules or not failed_rules <= rules.keys():
-            return None
-        failed_kinds = {rules[rule_id] for rule_id in failed_rules}
-        if RuleKind.SCHEMA in failed_kinds:
-            return {"get_dataset_contract", "list_schema_changes"}
-        if failed_kinds <= {RuleKind.FRESHNESS, RuleKind.MIN_ROWS}:
-            return {"get_source_status"}
-        row_rule_kinds = {
-            RuleKind.NOT_NULL, RuleKind.UNIQUE, RuleKind.NUMERIC_RANGE,
-            RuleKind.ALLOWED_VALUES, RuleKind.REFERENTIAL_INTEGRITY,
-        }
-        if failed_kinds <= row_rule_kinds:
-            return set()
-        return None
+        return relevant_platform_tools(self.runs, self.run_id, role)
 
     def _source_status_handoff(self) -> dict[str, Any] | None:
-        """Return cited, successful source evidence for remediation without exposing unrelated tool data."""
-        if not any(isinstance(report, InvestigationReport) for report in self.attempt_reports):
-            return None
-        summary = self.attempt_observed.tool_results.get("get_run_summary")
-        status = self.attempt_observed.tool_results.get("get_source_status")
-        if not isinstance(summary, dict) or not isinstance(status, dict):
-            return None
-        source_system = summary.get("source_system")
-        summary_ref = summary.get("tool_ref")
-        status_ref = status.get("tool_ref")
-        cited_refs = {
-            ref for report in self.attempt_reports for ref in report.evidence_refs
-        }
-        if (
-            not isinstance(source_system, str)
-            or not source_system
-            or status.get("system_id") != source_system
-            or not isinstance(summary_ref, str)
-            or not isinstance(status_ref, str)
-            or summary_ref not in cited_refs
-            or status_ref not in cited_refs
-        ):
-            return None
-        return {
-            "source_system": source_system,
-            "run_summary_ref": summary_ref,
-            "source_status": {
-                "system_id": source_system,
-                "status": status.get("status"),
-                "status_as_of": status.get("status_as_of"),
-                "retry_freshness": status.get("retry_freshness"),
-                "evidence_ref": status_ref,
-            },
-        }
+        return source_status_handoff(self.attempt_reports, self.attempt_observed)
 
     async def _load_attempt_memory(self, observed: Observed) -> None:
         result = await self.gateways["investigation"].call(
@@ -269,82 +192,9 @@ class AgentTeam:
             target.tool_results["get_relevant_memory"] = result
 
     async def _persist_incident_memory(self) -> None:
-        report = next(
-            (item for item in reversed(self.attempt_reports) if isinstance(item, InvestigationReport)),
-            None,
+        await self.memory.persist(
+            self.run_id, self.attempt_reports, self.attempt_observed, self.gateways["investigation"],
         )
-        if report is None:
-            return
-
-        source_ref = next(
-            (
-                ref for ref in report.evidence_refs
-                if ref.startswith("tool:")
-                and self.attempt_observed.ref_tools.get(ref) not in {
-                    "get_relevant_memory", "remember_incident_context", "invalidate_incident_memory",
-                }
-            ),
-            None,
-        )
-        if source_ref is None:
-            self.on_step(
-                "investigation", "tool",
-                "remember_incident_context: skipped; no cited current-run tool_ref is available.",
-            )
-            return
-
-        summary = self.runs.get_summary(self.run_id)
-        if summary is None:
-            self.on_step("investigation", "tool", "remember_incident_context: skipped; run summary is unavailable.")
-            return
-        content = f"Previous {report.cause_code} incident finding: {report.summary.strip()}"
-        if len(content) > 500 or contains_personal_data(content):
-            findings_result = self.attempt_observed.tool_results.get("get_quality_findings", {})
-            failed = findings_result.get("failed", [])
-            rule_ids = sorted({
-                finding["rule_id"]
-                for finding in failed
-                if isinstance(finding, dict) and isinstance(finding.get("rule_id"), str)
-            }) if isinstance(failed, list) else []
-            compact_facts = [f"Previous incident category: {report.cause_code}."]
-            if rule_ids:
-                compact_facts.append(f"Failed rules: {', '.join(rule_ids)}.")
-            compact_facts.append(
-                f"Run status: {summary.status}; quality status: {summary.quality_status.value}."
-            )
-            content = " ".join(compact_facts)
-            self.on_step(
-                "investigation", "tool",
-                "remember_incident_context: using compact evidence-backed facts because the report summary "
-                "is too long or contains personal data.",
-            )
-        if len(content) > 500 or contains_personal_data(content):
-            self.on_step("investigation", "tool", "remember_incident_context: skipped; compact facts are not safe.")
-            return
-
-        repository = MemoryRepository(self.runs.database)
-        existing = repository.list_for_pipeline(summary.pipeline_id)
-        if any(memory.content == content and memory.invalidated_at is not None for memory in existing):
-            self.on_step("investigation", "tool", "remember_incident_context: skipped; this note was invalidated.")
-            return
-        active = repository.list_for_pipeline(summary.pipeline_id, active_only=True)
-        if any(memory.content == content for memory in active):
-            self.on_step("investigation", "tool", "remember_incident_context: active note already exists.")
-            return
-
-        result = await self.gateways["investigation"].call(
-            "remember_incident_context",
-            {
-                "run_id": self.run_id,
-                "content": content,
-                "source_ref": source_ref,
-                "valid_days": 30,
-            },
-        )
-        outcome = result.get(
-            "error", result.get("reason", result.get("ref", result.get("status", "unavailable"))),
-        )
-        self.on_step("investigation", "tool", f"remember_incident_context: {outcome}")
 
     def _bridge(self, gateway: ToolGateway, observed: Observed) -> list[Tool[None]]:
         """Expose to the model what the MCP client and our catalog describe; execute only via the gateway."""
@@ -380,14 +230,11 @@ class AgentTeam:
                         sort_keys=True, default=str,
                     ))
                     refs = evidence_refs(result)
-                    observed.refs.update(refs)
-                    observed.ref_tools.update({ref: spec.name for ref in refs})
-                    observed.tools.add(spec.name)
-                    observed.tool_results[spec.name] = result
-                    self.attempt_observed.refs.update(refs)
-                    self.attempt_observed.ref_tools.update({ref: spec.name for ref in refs})
-                    self.attempt_observed.tools.add(spec.name)
-                    self.attempt_observed.tool_results[spec.name] = result
+                    for target in (observed, self.attempt_observed):
+                        target.refs.update(refs)
+                        target.ref_tools.update({ref: spec.name for ref in refs})
+                        target.tools.add(spec.name)
+                        target.tool_results[spec.name] = result
                     if spec.name in {"remember_incident_context", "invalidate_incident_memory"}:
                         self.attempt_memory_context = None
                     if spec.action and result.get("status") == "executed":
@@ -452,16 +299,7 @@ class AgentTeam:
         previous_run = self.run_id
         evidence_count = len(self.evidence)
         observed = self.observed[role]
-        observed.refs.clear()
-        observed.ref_tools.clear()
-        observed.tools.clear()
-        observed.tool_results.clear()
-        observed.actions.clear()
-        observed.pending_actions.clear()
-        observed.refs.update(self.attempt_observed.refs)
-        observed.ref_tools.update(self.attempt_observed.ref_tools)
-        observed.tools.update(self.attempt_observed.tools)
-        observed.tool_results.update(self.attempt_observed.tool_results)
+        observed.start_delegation(self.attempt_observed)
         if self.attempt_memory_context is None:
             await self._load_attempt_memory(observed)
         current_run = self.runs.get_run(self.run_id)
@@ -608,12 +446,3 @@ class AgentTeam:
         await self._persist_incident_memory()
         self.on_step("orchestrator", "completed", result.output.model_dump_json())
         return result.output
-
-
-def result_without_tool_refs(value: Any) -> Any:
-    """Audit IDs alone are not new evidence when a query is repeated."""
-    if isinstance(value, dict):
-        return {key: result_without_tool_refs(item) for key, item in value.items() if key != "tool_ref"}
-    if isinstance(value, list):
-        return [result_without_tool_refs(item) for item in value]
-    return value

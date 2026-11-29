@@ -8,7 +8,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_DATABASE = Path("runs") / "pipelines.sqlite3"
+from data_quality_agent.constants import DEFAULT_DATABASE as DEFAULT_DATABASE
 
 # Each migration runs once, in order, inside one transaction. Never edit an applied one; add a new one.
 MIGRATIONS: list[str] = [

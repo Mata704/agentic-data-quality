@@ -119,6 +119,18 @@ class Observed:
     pending_actions: set[str] = field(default_factory=set)
     requires_correction: bool = False
 
+    def start_delegation(self, attempt: Observed) -> None:
+        self.refs.clear()
+        self.refs.update(attempt.refs)
+        self.ref_tools.clear()
+        self.ref_tools.update(attempt.ref_tools)
+        self.tools.clear()
+        self.tools.update(attempt.tools)
+        self.tool_results.clear()
+        self.tool_results.update(attempt.tool_results)
+        self.actions.clear()
+        self.pending_actions.clear()
+
 
 def check_report(role: AgentRole, report: SpecialistOutput, observed: Observed) -> str | None:
     """Checks shared by every specialist; returns what to fix, or None if the report is acceptable."""

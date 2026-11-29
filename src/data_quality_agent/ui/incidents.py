@@ -11,7 +11,9 @@ from data_quality_agent.harness.policies import PolicyDenied
 from data_quality_agent.service import PipelineService
 from data_quality_agent.simulator.events import EventListener
 from data_quality_agent.simulator.models import PipelineEvent, PipelineRun, PipelineStatus, RuleKind
-from data_quality_agent.ui.components import NEXT_SELECTION_KEY, render_live, select_model
+from data_quality_agent.ui.constants import NEXT_SELECTION_KEY
+from data_quality_agent.ui.forms import select_model
+from data_quality_agent.ui.presentation.runs import render_live
 from data_quality_agent.ui.view_model import RunTracker
 
 

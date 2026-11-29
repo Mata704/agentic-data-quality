@@ -11,7 +11,7 @@ The simulator, persistence, agents, local/MCP tools, memory, local approvals,
 UI, and structured evaluation of agents and models are implemented. Structured
 evaluation does not assess the full semantics of free-form text, and resuming
 does not restore all volatile team state. See the [progress log](progresso.md)
-for milestone status and the [architecture proposal](proposta-arquitetura.md)
+for milestone status and the [architecture proposal](architecture-proposal.md)
 to distinguish the target design from the current implementation.
 
 This is a local academic project using synthetic data. Requester/approver names
@@ -79,6 +79,16 @@ the other packages in this repository.
 
 ## Code layout
 
+- `service.py` exposes the class-based `PipelineService` facade used by the
+  CLI, UI, and evaluations. It owns pipeline execution, corrections, workspace
+  cleanup, and repository initialization.
+- `services/actions.py` contains `ActionService` for retry, quarantine,
+  background execution, and interrupted-action recovery.
+  `services/investigation.py` contains `InvestigationService` for agent
+  investigations and checkpoint reconstruction. The facade composes these
+  services; no Streamlit code is imported by the backend.
+- `constants.py` defines shared workspace paths, execution limits, and memory
+  defaults. Existing database and destination imports remain available.
 - `simulator/engine.py` coordinates runs; `input_data.py` handles batches and
   simulated failures, and `events.py` records stage progress.
 - `persistence/repository.py` manages run history; `persistence/audit.py`
@@ -91,15 +101,31 @@ the other packages in this repository.
   tools (`TOOLS`), and code-based output checks. `specialists.py` defines the
   shared report format, `hooks.py` the before/after-tool hooks, `policies.py`
   when an automatic action may run, `model.py` the model and limits, and
-  `team.py` only wires the components together.
+  `team.py` coordinates the components. `evidence.py` selects current-attempt
+  evidence and compares tool results, while `memory.py` contains the
+  `IncidentMemoryWriter` responsible for storing concise incident context.
 - `tools/actions.py` exposes the two automatic actions, while
   `persistence/actions.py` stores actions and quarantined records.
 - `persistence/incidents.py` associates attempts with the same incident and
   stores agent investigations.
-- `evaluation/` contains versioned acceptance cases and a runner that checks
-  pipeline states, quality findings, and agent trajectories.
-- `ui/app.py` connects the UI to the service; `ui/components.py` displays
-  results, and `ui/view_model.py` prepares states and metrics.
+- `evaluation/runner.py` runs versioned acceptance cases;
+  `evaluation/checks.py` checks agent trajectories and collects diagnostics.
+- `ui/app.py` is the Streamlit entry point. `ui/screens/` contains the workspace,
+  Runs, and Memory pages; `ui/dialogs/` contains new-run and cleanup dialogs;
+  `ui/presentation/` contains styling, graphs, activity, and result rendering.
+  `ui/forms.py` provides the shared model selector, `ui/constants.py` owns
+  shared widget state and refresh intervals, and `ui/view_model.py` prepares
+  states and metrics. `ui/components.py` preserves the existing component
+  imports through explicit re-exports.
+
+Backend use cases remain services implemented as classes. Streamlit functions
+only collect input, call those services, and render persisted results. This
+organization does not change pipeline policies, database schemas, CLI commands,
+or the public `PipelineService` method signatures.
+
+Internal screens deliberately do not use a directory named `pages` beside
+`ui/app.py`: Streamlit reserves that name for automatic multipage navigation.
+The application's navigation remains Runs, Evaluations, and Memory.
 
 ## Run the simulator
 
@@ -700,7 +726,7 @@ uv run --locked --extra dev ruff check src tests
 
 Checks run locally; this project does not use GitHub workflows.
 
-See the [architecture proposal](proposta-arquitetura.md) for future phases and
+See the [architecture proposal](architecture-proposal.md) for future phases and
 their relationship to the course exercises. The
-[how it works guide](como-funciona.md) explains the idea step by step. The
+[how it works guide](how-it-works.md) explains the idea step by step. The
 [progress log](progresso.md) tracks what was completed at each milestone.

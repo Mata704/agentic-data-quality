@@ -12,9 +12,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-__all__ = ["DEFAULT_WAREHOUSE", "DeliveryVerificationError", "SQLiteDestination"]
+from data_quality_agent.constants import DEFAULT_WAREHOUSE
 
-DEFAULT_WAREHOUSE = Path("runs") / "warehouse.sqlite3"
+__all__ = ["DEFAULT_WAREHOUSE", "DeliveryVerificationError", "SQLiteDestination"]
 
 # Same columns as the table older versions created, so an existing destination file keeps working.
 SCHEMA = """

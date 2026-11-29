@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from data_quality_agent.constants import DEFAULT_MEMORY_VALID_DAYS, MAX_MEMORY_CONTENT_LENGTH
 from data_quality_agent.harness.policies import PolicyDenied, plan_quarantine
 from data_quality_agent.persistence.incidents import IncidentRepository
 from data_quality_agent.persistence.memory import MemoryRepository
@@ -190,9 +191,9 @@ class DataQualityTools:
     def remember_incident_context(
         self,
         run_id: str,
-        content: Annotated[str, Field(min_length=1, max_length=500)],
+        content: Annotated[str, Field(min_length=1, max_length=MAX_MEMORY_CONTENT_LENGTH)],
         source_ref: Annotated[str, Field(min_length=6, max_length=32)],
-        valid_days: Annotated[int, Field(ge=1, le=365)] = 30,
+        valid_days: Annotated[int, Field(ge=1, le=365)] = DEFAULT_MEMORY_VALID_DAYS,
     ) -> dict[str, Any]:
         """Save a concise, non-personal, evidence-linked finding for this pipeline with an expiry."""
         memory = MemoryRepository(self.runs.database).add(
@@ -208,7 +209,7 @@ class DataQualityTools:
 
     def invalidate_incident_memory(
         self, run_id: str, memory_id: Annotated[int, Field(ge=1)],
-        reason: Annotated[str, Field(min_length=1, max_length=500)],
+        reason: Annotated[str, Field(min_length=1, max_length=MAX_MEMORY_CONTENT_LENGTH)],
         source_ref: Annotated[str, Field(min_length=6, max_length=32)],
     ) -> dict[str, Any]:
         """Invalidate a pipeline memory contradicted by a successful current-run evidence tool.

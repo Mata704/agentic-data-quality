@@ -11,6 +11,8 @@ checks around it (course session 01). Each file below holds one of those parts:
     hooks.py          code run before and after every tool call (allowlist, budget, size, trust)
     policies.py       when an automatic action may run (decided in code, never by the model)
     model.py          which model is used (the course OpenAI configuration)
+    evidence.py       current-attempt evidence selection and stable tool-result comparison
+    memory.py         concise, evidence-backed incident memory persistence
     team.py           wires the pieces together; you do not need to edit it to change behavior
 
 Agents never receive batch records: their tools return rules, counts, row positions, logs and refs.

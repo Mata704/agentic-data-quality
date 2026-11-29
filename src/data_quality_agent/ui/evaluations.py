@@ -9,6 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from data_quality_agent.constants import EVALUATIONS_DIRECTORY
 from data_quality_agent.evaluation import load_cases
 from data_quality_agent.evaluation.models import EvaluationComparison, EvaluationReport
 from data_quality_agent.evaluation.runner import evaluate_comparison
@@ -293,7 +294,7 @@ def render_evaluations(service: PipelineService) -> None:
                             models,
                             list(selected),
                             service.database.path,
-                            service.database.path.resolve().parent / "evaluations",
+                            service.database.path.resolve().parent / EVALUATIONS_DIRECTORY,
                             progress,
                         )
                     except (OSError, ValueError, sqlite3.Error, RuntimeError) as error:

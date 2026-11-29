@@ -22,6 +22,7 @@ from data_quality_agent.harness.specialists import (
 from data_quality_agent.harness.orchestrator import (
     OrchestrationResult, check_outcome,
 )
+from data_quality_agent.harness.policies import PolicyDenied
 from data_quality_agent.harness.team import AgentExecutionError, AgentTeam
 from data_quality_agent.mcp.platform import build_platform_database
 from data_quality_agent.mcp.server import build_server
@@ -51,7 +52,7 @@ def use_fresh_platform(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             (datetime.now(timezone.utc).isoformat(), "orders-export-api"),
         )
     monkeypatch.setattr(
-        "data_quality_agent.service.PlatformClient",
+        "data_quality_agent.services.investigation.PlatformClient",
         lambda: PlatformClient(build_server(database)),
     )
 
@@ -1061,9 +1062,14 @@ def test_quarantine_yields_and_resumes_the_same_session(tmp_path: Path, monkeypa
         [session] = service.incidents.list_sessions(source.run_id)
         assert session.status == "waiting"
         assert service.incidents.get_for_run(source.run_id).status == "waiting_for_action"
+        [action] = service.actions.list_actions(source.run_id)
+        other = PipelineService(service.database.path)
+        assert other.is_action_in_flight(action.action_id)
+        with pytest.raises(PolicyDenied, match="still running"):
+            other.recover_interrupted_actions(source.run_id)
     finally:
         release.set()
-    service.wait_for_background_actions(source.run_id, timeout=30)
+    other.wait_for_background_actions(source.run_id, timeout=30)
     [resumed] = service.incidents.list_sessions(source.run_id)
     assert resumed.session_id == session.session_id
     assert resumed.status == "completed"
@@ -1179,7 +1185,7 @@ def test_manual_action_recovery_resumes_same_session(tmp_path: Path, monkeypatch
     use_fresh_platform(monkeypatch, tmp_path)
     service = PipelineService(tmp_path / "history.sqlite3")
     source = service.run(SCENARIOS_DIR / scenario)
-    monkeypatch.setattr(service, "_dispatch_deferred_actions", lambda: None)
+    monkeypatch.setattr(service.action_service, "_dispatch_deferred_actions", lambda: None)
     outcome = service.analyze(source.run_id, scripted_model(action=action))
     assert outcome.status == "waiting_for_action"
     original_cause = outcome.probable_cause
@@ -1201,7 +1207,7 @@ def test_manual_action_recovery_resumes_same_session(tmp_path: Path, monkeypatch
 def test_manual_recovery_preserves_session_if_process_stops_before_pause(tmp_path: Path, monkeypatch) -> None:
     service = PipelineService(tmp_path / "history.sqlite3")
     source = service.run(SCENARIOS_DIR / "few_invalid_records.json")
-    monkeypatch.setattr(service, "_dispatch_deferred_actions", lambda: None)
+    monkeypatch.setattr(service.action_service, "_dispatch_deferred_actions", lambda: None)
     service.analyze(source.run_id, scripted_model(action="quarantine_failed_records"))
     [session] = service.incidents.list_sessions(source.run_id)
     with service.database.transaction() as connection:
