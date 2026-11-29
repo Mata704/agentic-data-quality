@@ -105,6 +105,8 @@ def test_app_runs_selected_scenarios_and_keeps_their_history(ui_database: Path, 
 
     app.selectbox(key="scenario").select("orders-quality-issues")
     app.button(key="execute_pipeline").click().run()
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+    app.button(key="new_run").click().run()
     app.selectbox(key="scenario").select("healthy-orders")
     app.button(key="execute_pipeline").click().run()
 
@@ -124,6 +126,20 @@ def test_app_runs_selected_scenarios_and_keeps_their_history(ui_database: Path, 
     assert fresh.subheader[0].value == "✅ Concluída — healthy-orders"
 
 
+def test_new_run_dialog_closes_and_stays_closed_until_requested(ui_database: Path) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    assert any(widget.key == "scenario" for widget in app.selectbox)
+
+    app.button(key="close_new_run_dialog").click().run()
+
+    assert not app.exception
+    assert app.session_state["show_new_run_dialog"] is False
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+
+    app.run()
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+
+
 def test_missing_agent_configuration_preserves_incident_and_reports_error(
     ui_database: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -134,6 +150,7 @@ def test_missing_agent_configuration_preserves_incident_and_reports_error(
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     app.button(key="execute_pipeline").click().run()
     assert not app.error
+    app.button(key="new_run").click().run()
     app.selectbox(key="scenario").select("orders-quality-issues")
     app.button(key="execute_pipeline").click().run()
 
@@ -183,6 +200,15 @@ def test_frontend_accepts_corrections_for_the_same_incident(ui_database: Path, a
 
     app.text_area(key=f"corrected_batch_{original.run_id}").set_value(json.dumps(invalid))
     app.text_input(key=f"correction_reason_{original.run_id}").set_value("Primeira correção.")
+    agent_stage = next(
+        stage for stage in service.runs.get_stages(original.run_id)
+        if stage.name == StageName.AGENT_INTERVENTION
+    )
+    assert agent_stage.status.value == "succeeded"
+    graph = next(markdown.value for markdown in app.markdown if "Intervenção dos agentes" in markdown.value)
+    assert "color:#0f9f78" in graph
+    correction = next(expander for expander in app.expander if expander.label == "Submeter correção manual")
+    assert correction.proto.expanded is True
     next(button for button in app.button if button.label == "Validar e reprocessar correção").click().run()
     latest = service.runs.list_runs()[0]
     assert latest.status == "blocked"
@@ -470,7 +496,7 @@ def test_monitor_shows_background_action_agent_steps_and_final_result(
         app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
         assert not app.exception
         assert any("À espera da ação automática" in item.value for item in app.markdown)
-        assert any("Atualização automática" in item.value for item in app.caption)
+        assert any("Estado consultado automaticamente a cada 3 segundos" in item.value for item in app.caption)
         assert any("Atividade recente dos agentes" == item.label for item in app.expander)
         assert any("Remediation" in item.value for item in app.caption)
         assert any("quarantine_failed_records" in item.value for item in app.text)
@@ -508,7 +534,7 @@ def test_ui_displays_recorded_tokens_and_filterable_logs(ui_database: Path) -> N
         provider="test", started_at=result.events[0].timestamp, duration_ms=200,
         outcome="error", input_tokens=None, output_tokens=None,
     ))
-    app.button(key="refresh_workspace").click().run()
+    app.run()
     metrics = {metric.label: metric.value for metric in app.metric}
     assert metrics["Tokens de entrada"] == "≥ 37"
     assert metrics["Tokens de saída"] == "≥ 11"
@@ -540,16 +566,27 @@ def test_rule_change_ui_switches_threshold_before_submission(ui_database: Path) 
 def test_memory_can_be_invalidated_in_the_ui_and_remains_in_history(ui_database: Path) -> None:
     service = PipelineService(ui_database)
     run = service.run(SCENARIOS_DIR / "quality_issues.json")
-    evidence = AuditRepository(service.database).record(
-        agent="investigation", tool="get_run_summary", source="local", arguments={},
-        run_id=run.run_id, outcome="ok", detail="", duration_ms=1,
-    )
     repository = MemoryRepository(service.database)
-    note = repository.add(
-        run_id=run.run_id, content="The source is unavailable.", source_ref=f"tool:{evidence}",
-        created_by="investigation", valid_days=30,
-    )
+    audit = AuditRepository(service.database)
+
+    def remember(run_id: str, content: str):
+        evidence = audit.record(
+            agent="investigation", tool="get_run_summary", source="local", arguments={},
+            run_id=run_id, outcome="ok", detail="", duration_ms=1,
+        )
+        return repository.add(
+            run_id=run_id, content=content, source_ref=f"tool:{evidence}",
+            created_by="investigation", valid_days=30,
+        )
+
+    note = remember(run.run_id, "The source is unavailable.")
+    other_run = service.run(SCENARIOS_DIR / "source_unavailable.json")
+    other_note = remember(other_run.run_id, "The source timeout is intermittent.")
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    assert not any(tab.label == "Memória" for tab in app.tabs)
+    app.radio(key="workspace_page").set_value("Memória").run()
+    frame = next(table.value for table in app.dataframe if "Pipeline" in table.value.columns)
+    assert set(frame["ID"]) == {note.memory_id, other_note.memory_id}
     app.text_input(key=f"memory_author_{note.memory_id}").set_value("Ana")
     app.button(key=f"submit_memory_{note.memory_id}").click().run()
     assert any("reason" in error.value for error in app.error)
@@ -559,13 +596,18 @@ def test_memory_can_be_invalidated_in_the_ui_and_remains_in_history(ui_database:
     app.button(key=f"submit_memory_{note.memory_id}").click().run()
     assert not app.exception
     assert repository.get(note.memory_id).invalidated_by == "Ana"
-    assert repository.active_for_pipeline(run.pipeline_id) == []
-    app.selectbox(key=f"memory_scope_{run.pipeline_id}").select("Todas (inclui expiradas e invalidadas)").run()
+    assert repository.active_for_pipeline(run.pipeline_id) == [other_note]
+    app.selectbox(key="memory_scope").select("Todas (inclui expiradas e invalidadas)").run()
     assert not app.exception
-    assert repository.list_for_pipeline(run.pipeline_id)[0].invalidation_reason == "The source was available."
+    invalidated = next(
+        memory for memory in repository.list_for_pipeline(run.pipeline_id)
+        if memory.memory_id == note.memory_id
+    )
+    assert invalidated.invalidation_reason == "The source was available."
     frame = next(table.value for table in app.dataframe if "Evidência da invalidação" in table.value.columns)
-    assert frame.iloc[0]["Estado"] == "invalidada"
-    assert frame.iloc[0]["Motivo"] == "The source was available."
+    row = frame.loc[frame["ID"] == note.memory_id].iloc[0]
+    assert row["Estado"] == "invalidada"
+    assert row["Motivo"] == "The source was available."
     assert not any(button.key == f"submit_memory_{note.memory_id}" for button in app.button)
 
 
@@ -623,6 +665,7 @@ def test_ui_clean_requires_confirmation_and_resets_the_screen(ui_database: Path,
     assert len(app.radio(key="selected_run").options) == 1
     assert app.radio(key="selected_run").value != other_run.run_id
     assert not any(widget.key == "database" for widget in app.text_input)
+    app.button(key="new_run").click().run()
     app.button(key="execute_pipeline").click().run()
     assert len(service.runs.list_runs()) == 2
     assert [run.run_id for run in other_service.runs.list_runs()] == [other_run.run_id]
@@ -643,16 +686,19 @@ def test_ui_clean_requires_confirmation_and_resets_the_screen(ui_database: Path,
     assert not app.exception
     assert not app.error
     assert service.runs.list_runs() == []
-    assert app.radio(key="workspace_page").value == "Execuções"
+    assert app.radio(key="workspace_page").value == "Observabilidade"
     assert not any(widget.key == "run_agents" for widget in app.checkbox)
-    assert app.selectbox(key="scenario").value == "healthy-orders"
     assert "database" not in app.session_state
     assert "stale_context" not in app.session_state
     assert "selected_run" not in app.session_state
-    assert not app.metric
+    assert all(metric.value in {"N/D", "0"} for metric in app.metric)
     assert not any(button.key == "confirm_clean_workspace" for button in app.button)
     assert [run.run_id for run in other_service.runs.list_runs()] == [other_run.run_id]
     assert other_service.runs.get_output(other_run.run_id)
+    app.radio(key="workspace_page").set_value("Execuções").run()
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+    app.button(key="new_run").click().run()
+    assert app.selectbox(key="scenario").value == "healthy-orders"
     app.button(key="execute_pipeline").click().run()
     assert not app.exception
     assert len(service.runs.list_runs()) == 1
@@ -682,6 +728,70 @@ def test_ui_reports_clean_failure_without_clearing_session_state(
     assert app.session_state["confirm_clean"] is True
 
 
+def test_clean_shows_loading_while_deleting_data(
+    ui_database: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import streamlit as st
+
+    button = st.button
+    clean = PipelineService.clean
+    rendered = {}
+    observed = []
+
+    def track_button(label, **kwargs):
+        rendered[kwargs.get("key")] = kwargs
+        return button(label, **kwargs)
+
+    def check_loading(service: PipelineService) -> None:
+        observed.append(st.session_state["cleanup_in_progress"])
+        assert rendered["confirm_clean_workspace"]["disabled"] is True
+        assert rendered["confirm_clean_workspace"]["icon"] == ":material/progress_activity:"
+        assert rendered["cancel_clean_workspace"]["disabled"] is True
+        clean(service)
+
+    monkeypatch.setattr(st, "button", track_button)
+    monkeypatch.setattr(PipelineService, "clean", check_loading)
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.button(key="close_new_run_dialog").click().run()
+    app.button(key="clean_workspace").click().run()
+    app.button(key="confirm_clean_workspace").click().run()
+
+    assert not app.exception
+    assert observed == [True]
+    assert "cleanup_in_progress" not in app.session_state
+    assert not any(button.key == "confirm_clean_workspace" for button in app.button)
+
+
+def test_clean_preserves_the_evaluation_page(ui_database: Path) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.radio(key="workspace_page").set_value("Avaliação").run()
+
+    app.button(key="clean_workspace").click().run()
+    app.button(key="confirm_clean_workspace").click().run()
+
+    assert not app.exception
+    assert app.radio(key="workspace_page").value == "Avaliação"
+    assert any(header.value == "Avaliação" for header in app.header)
+    assert any("Ainda não existem avaliações guardadas." in item.value for item in app.info)
+    app.radio(key="workspace_page").set_value("Execuções").run()
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+    app.button(key="new_run").click().run()
+    assert any(widget.key == "scenario" for widget in app.selectbox)
+
+
+def test_clean_does_not_open_new_run_dialog_automatically(ui_database: Path) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.button(key="close_new_run_dialog").click().run()
+
+    app.button(key="clean_workspace").click().run()
+    app.button(key="confirm_clean_workspace").click().run()
+
+    assert not app.exception
+    assert app.radio(key="workspace_page").value == "Execuções"
+    assert not any(widget.key == "scenario" for widget in app.selectbox)
+    assert any(button.key == "new_run" for button in app.button)
+
+
 def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     ui_database: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -699,7 +809,7 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     [action] = service.actions.list_actions()
     primary = action.source_run_id
     service.wait_for_background_actions(primary, timeout=30)
-    app.button(key="refresh_workspace").click().run()
+    app.run()
     [action] = service.actions.list_actions()
     child = action.result_run_id
     assert child is not None
@@ -707,7 +817,9 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     assert len(service.runs.list_runs()) == 2
     assert len(app.radio(key="selected_run").options) == 1
     assert app.radio(key="selected_run").value == primary
-    assert app.subheader[0].value == "✅ Concluída — orders-few-invalid"
+    assert app.subheader[0].value == "✅ Concluída após remediação — orders-few-invalid"
+    assert any("Tentativa inicial: ⛔ Bloqueada" in caption.value for caption in app.caption)
+    assert any("resultado mais recente: ✅ Concluída" in caption.value for caption in app.caption)
     graph = next(markdown.value for markdown in app.markdown if 'aria-label="Tentativa automática 1"' in markdown.value)
     assert graph.index("Intervenção dos agentes") < graph.index('aria-label="Tentativa automática 1"')
     assert graph.index('aria-label="Tentativa automática 1"') < graph.rindex("Ingestão")
@@ -741,7 +853,7 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     for call in TelemetryRepository(service.database).list_calls():
         assert call.input_tokens is not None
         totals[call.run_id] += call.input_tokens
-    app.button(key="refresh_workspace").click().run()
+    app.run()
     agents_tab = next(tab for tab in app.tabs if tab.label == "Agentes e tokens")
     assert agents_tab.metric[0].value == f"{totals[primary]:,}".replace(",", " ")
     child_agents = next(
@@ -788,7 +900,10 @@ def test_unfinished_and_failed_automatic_attempts_stay_in_the_primary_history_it
     assert not app.exception
     assert app.radio(key="selected_run").value == primary.run_id
     assert len(app.radio(key="selected_run").options) == 1
-    assert app.subheader[0].value.startswith("🟡 Em execução" if status == "running" else "❌ Falhou")
+    assert app.subheader[0].value.startswith(
+        "🟡 Remediação automática em curso" if status == "running"
+        else "❌ Falhou após remediação automática"
+    )
     child_data = next(
         expander for expander in app.expander
         if expander.label == "Dados e métricas · Tentativa automática 1"

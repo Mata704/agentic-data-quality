@@ -754,7 +754,7 @@ class PipelineService:
             raise AgentExecutionError(run_id, f"A investigação dos agentes falhou: {detail}") from error
         status = (
             StageStatus.PENDING
-            if outcome.status in {"awaiting_correction", "waiting_for_action"}
+            if outcome.status == "waiting_for_action"
             else StageStatus.SUCCEEDED
         )
         for stage in result.stages:

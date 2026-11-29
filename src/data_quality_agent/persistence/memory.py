@@ -160,10 +160,22 @@ class MemoryRepository:
     def list_for_pipeline(
         self, pipeline_id: str, *, active_only: bool = False, limit: int | None = None,
     ) -> list[IncidentMemory]:
-        query = "SELECT * FROM incident_memories WHERE pipeline_id = ?"
-        params: list[str | int] = [pipeline_id]
+        return self._list(pipeline_id=pipeline_id, active_only=active_only, limit=limit)
+
+    def list_all(self, *, active_only: bool = False, limit: int | None = None) -> list[IncidentMemory]:
+        return self._list(pipeline_id=None, active_only=active_only, limit=limit)
+
+    def _list(
+        self, *, pipeline_id: str | None, active_only: bool, limit: int | None,
+    ) -> list[IncidentMemory]:
+        query = "SELECT * FROM incident_memories"
+        params: list[str | int] = []
+        if pipeline_id is not None:
+            query += " WHERE pipeline_id = ?"
+            params.append(pipeline_id)
         if active_only:
-            query += " AND valid_until > ? AND invalidated_at IS NULL"
+            query += " AND " if pipeline_id is not None else " WHERE "
+            query += "valid_until > ? AND invalidated_at IS NULL"
             params.append(_now().isoformat())
         query += " ORDER BY created_at DESC"
         if limit is not None:

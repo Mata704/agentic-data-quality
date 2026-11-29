@@ -542,15 +542,19 @@ negócio do serviço para a apresentação.
   principais, incluindo as que ainda não têm resultado final. Tentativas
   automáticas de retry/quarentena não criam outra entrada: os seus blocos
   continuam o grafo depois da intervenção do agente. Correções manuais
-  continuam a ser entradas independentes.
+  continuam a ser entradas independentes. A criação de uma execução abre um
+  diálogo para manter o histórico visível; o resultado indica separadamente
+  a tentativa inicial e o estado após remediação automática.
 - **Acompanhar processo:** estado atual, percurso da execução, passos recentes
-  dos agentes e logs recentes da tentativa atual. Enquanto a execução ou a
-  investigação está ativa, o painel consulta o estado a cada três segundos;
-  para alterações externas em estados parados, usa **Atualizar**. Um worker
-  que não seja reconhecido neste processo não é apresentado como confirmado.
+  dos agentes e logs recentes da tentativa atual. O painel consulta o estado
+  automaticamente a cada três segundos durante operações ativas e a cada dez
+  segundos quando está parado. Um worker que não seja reconhecido neste processo
+  não é apresentado como confirmado.
 - **Intervenção:** submissão de correções, investigação com agentes, retoma
   de sessões/ações interrompidas, quarentena, pedidos e decisões de aprovação
-  de linhas e de thresholds. As mesmas políticas continuam a ser aplicadas.
+  de linhas e de thresholds. A correção manual fica agrupada numa secção
+  expansível e é aberta automaticamente quando necessária. As mesmas políticas
+  continuam a ser aplicadas.
 - **Agentes e tokens:** relatórios, passos, modelos/fornecedores usados,
   tokens de entrada/saída, pedidos e erros, latência por pedido e p50/p95.
   Valores da execução principal e secções expansíveis, fechadas por omissão,
@@ -559,10 +563,15 @@ negócio do serviço para a apresentação.
 - **Logs e auditoria:** timeline de pipeline, agentes e tools com pesquisa,
   filtros de nível/origem e exportação JSON, com secções expansíveis por
   tentativa automática. Mostra também bloqueios e latência das tools.
-- **Dados e regras / Memória:** consulta e exportação dos lotes, regras
-  históricas da execução e memória da pipeline com origem/validade, incluindo
-  a consulta de notas expiradas ou invalidadas. A UI permite invalidar uma
-  nota com responsável declarado e motivo, mas não permite criar notas.
+- **Dados e regras:** consulta e exportação dos lotes e das regras históricas
+  da execução.
+- **Memória:** área global que reúne notas de todas as pipelines; cada nota é
+  partilhada entre as execuções da sua pipeline, sem misturar o contexto dos
+  agentes de pipelines diferentes. Mostra origem/validade e inclui notas
+  expiradas ou invalidadas; a UI permite invalidar notas, mas não criá-las.
+- **Clean:** pede confirmação num diálogo e mantém a área de trabalho atual.
+  Durante a limpeza, mostra loading no botão e desativa Confirmar e Cancelar.
+  A atualização do estado é automática; não existe um botão de atualização manual.
   Dados e métricas das tentativas automáticas também ficam em secções expansíveis.
 - **Avaliação:** seleção de casos e de um a três modelos, com agentes; compara
   aprovação, verificações, duração, tokens e logs por caso. Durante a execução,

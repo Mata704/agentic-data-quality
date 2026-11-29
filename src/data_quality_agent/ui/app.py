@@ -28,6 +28,8 @@ from data_quality_agent.ui.observability import (
 from data_quality_agent.ui.view_model import RunTracker, group_runs
 
 DEFAULT_SCENARIO = "healthy-orders"
+_NEW_RUN_DIALOG_KEY = "show_new_run_dialog"
+_NEW_RUN_DIALOG_SEEN_KEY = "new_run_dialog_seen"
 
 
 def load_scenarios() -> dict[str, tuple[Path, Scenario]]:
@@ -57,6 +59,7 @@ def execute_run(
     except (OSError, ValueError) as error:
         st.error(f"A execução não terminou: {error}")
         return
+    st.session_state[_NEW_RUN_DIALOG_KEY] = False
     st.session_state[NEXT_SELECTION_KEY] = result.run_id
     if result.incident is not None:
         try:
@@ -66,68 +69,73 @@ def execute_run(
     st.rerun()
 
 
-def _new_run(service: PipelineService, *, expanded: bool) -> None:
-    with st.expander("Iniciar execução", expanded=expanded):
-        model_name = select_model(key="execution")
-        mode = st.radio(
-            "Origem dos dados", ["Cenário de exemplo", "Lote próprio"], horizontal=True, key="input_mode",
+@st.dialog("Nova execução", width="large", dismissible=False)
+def _new_run_dialog(service: PipelineService) -> None:
+    model_name = select_model(key="execution")
+    mode = st.radio(
+        "Origem dos dados", ["Cenário de exemplo", "Lote próprio"], horizontal=True, key="input_mode",
+    )
+    payload = None
+    uploaded = None
+    if mode == "Cenário de exemplo":
+        scenarios = load_scenarios()
+        scenario_id = st.selectbox("Cenário", options=list(scenarios), key="scenario")
+        _, scenario = scenarios[scenario_id]
+        st.caption(scenario.description)
+        if scenario.faults:
+            st.caption("Falhas simuladas: " + ", ".join(fault.kind.value for fault in scenario.faults))
+    else:
+        scenario = Scenario(
+            scenario_id="user-orders", pipeline_id="orders_daily", seed=0,
+            description="User-submitted batch, without injected faults.", faults=[],
         )
-        payload = None
-        uploaded = None
-        if mode == "Cenário de exemplo":
-            scenarios = load_scenarios()
-            scenario_id = st.selectbox("Cenário", options=list(scenarios), key="scenario")
-            _, scenario = scenarios[scenario_id]
-            st.caption(scenario.description)
-            if scenario.faults:
-                st.caption("Falhas simuladas: " + ", ".join(fault.kind.value for fault in scenario.faults))
-        else:
-            scenario = Scenario(
-                scenario_id="user-orders", pipeline_id="orders_daily", seed=0,
-                description="User-submitted batch, without injected faults.", faults=[],
+        st.info(
+            "Pipeline orders_daily · sem falhas injetadas · limite de 1 MB. "
+            "Usa apenas dados sintéticos; as correções posteriores ficam ligadas ao mesmo incidente."
+        )
+    with st.form("start_pipeline"):
+        if mode == "Lote próprio":
+            uploaded = st.file_uploader("Lote JSON", type=["json"], key="new_batch_upload")
+            payload = st.text_area(
+                "Ou cola o lote JSON", value="[]", height=140, key="new_batch_json",
+                help="Lista de objetos com order_id, customer_id, amount e status. O ficheiro tem prioridade.",
             )
-            st.info(
-                "Pipeline orders_daily · sem falhas injetadas · limite de 1 MB. "
-                "Usa apenas dados sintéticos; as correções posteriores ficam ligadas ao mesmo incidente."
-            )
-        with st.form("start_pipeline"):
-            if mode == "Lote próprio":
-                uploaded = st.file_uploader("Lote JSON", type=["json"], key="new_batch_upload")
-                payload = st.text_area(
-                    "Ou cola o lote JSON", value="[]", height=140, key="new_batch_json",
-                    help="Lista de objetos com order_id, customer_id, amount e status. O ficheiro tem prioridade.",
-                )
-            submitted = st.form_submit_button("▶ Executar pipeline", type="primary", key="execute_pipeline")
-        if submitted:
-            if uploaded is not None:
-                if uploaded.size > MAX_BATCH_BYTES:
-                    st.error("O lote excede o limite de 1 MB.")
-                    return
-                try:
-                    payload = uploaded.getvalue().decode("utf-8-sig")
-                except UnicodeError:
-                    st.error("O ficheiro deve estar codificado em UTF-8.")
-                    return
-            execute_run(scenario, service, model_name, payload)
+        submitted = st.form_submit_button("▶ Executar pipeline", type="primary", key="execute_pipeline")
+    if submitted:
+        if uploaded is not None:
+            if uploaded.size > MAX_BATCH_BYTES:
+                st.error("O lote excede o limite de 1 MB.")
+                return
+            try:
+                payload = uploaded.getvalue().decode("utf-8-sig")
+            except UnicodeError:
+                st.error("O ficheiro deve estar codificado em UTF-8.")
+                return
+        execute_run(scenario, service, model_name, payload)
+    if st.button("Fechar", key="close_new_run_dialog"):
+        st.session_state[_NEW_RUN_DIALOG_KEY] = False
+        st.rerun()
 
 
-def _memory(service: PipelineService, pipeline_id: str) -> None:
-    st.markdown("#### Memória da pipeline")
+def _memory(service: PipelineService) -> None:
+    st.header("Memória")
     st.caption(
-        "As sínteses validadas são guardadas automaticamente por 30 dias, com proveniência. "
+        "Esta área reúne a memória de todas as pipelines. As notas são partilhadas entre execuções "
+        "da mesma pipeline, guardadas automaticamente por 30 dias e usadas apenas como contexto. "
         "Uma pessoa pode invalidar uma nota com motivo; o nome indicado não é autenticado."
     )
     scope = st.selectbox(
-        "Notas", ["Ativas", "Todas (inclui expiradas e invalidadas)"], key=f"memory_scope_{pipeline_id}",
+        "Notas", ["Ativas", "Todas (inclui expiradas e invalidadas)"], key="memory_scope",
     )
     repository = MemoryRepository(service.database)
-    memories = repository.list_for_pipeline(pipeline_id, active_only=scope == "Ativas")
+    memories = repository.list_all(active_only=scope == "Ativas")
     if not memories:
-        st.info("Não existem notas neste âmbito para esta pipeline.")
+        st.info("Não existem notas neste âmbito.")
     else:
         st.dataframe([
             {
-                "ID": memory.memory_id, "Nota": memory.content, "Origem": memory.source_ref,
+                "Pipeline": memory.pipeline_id, "ID": memory.memory_id,
+                "Nota": memory.content, "Origem": memory.source_ref,
                 "Autor": memory.created_by,
                 "Criada (UTC)": memory.created_at.isoformat(), "Válida até (UTC)": memory.valid_until.isoformat(),
                 "Estado": (
@@ -152,7 +160,8 @@ def _memory(service: PipelineService, pipeline_id: str) -> None:
                     if st.form_submit_button("Invalidar nota", key=f"submit_memory_{memory.memory_id}"):
                         try:
                             repository.invalidate_by_user(
-                                memory.memory_id, pipeline_id=pipeline_id, reason=reason, invalidated_by=author,
+                                memory.memory_id, pipeline_id=memory.pipeline_id,
+                                reason=reason, invalidated_by=author,
                             )
                         except (PolicyDenied, ValueError) as error:
                             st.error(str(error))
@@ -162,7 +171,13 @@ def _memory(service: PipelineService, pipeline_id: str) -> None:
 
 def _executions(service: PipelineService) -> None:
     groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
-    _new_run(service, expanded=not groups)
+    if st.button("＋ Nova execução", key="new_run", type="primary"):
+        st.session_state[_NEW_RUN_DIALOG_KEY] = True
+    if not groups and not st.session_state.get(_NEW_RUN_DIALOG_SEEN_KEY):
+        st.session_state[_NEW_RUN_DIALOG_SEEN_KEY] = True
+        st.session_state[_NEW_RUN_DIALOG_KEY] = True
+    if st.session_state.get(_NEW_RUN_DIALOG_KEY):
+        _new_run_dialog(service)
     history, detail = st.columns([1.25, 3], gap="medium")
     with history:
         with st.container(border=True):
@@ -178,7 +193,7 @@ def _executions(service: PipelineService) -> None:
         if summary.status == "running":
             st.warning(
                 "Esta execução ainda não tem resultado final: pode estar em curso ou ter sido interrompida. "
-                "Atualizar consulta o estado persistido, sem repetir a execução."
+                "O estado e os logs são consultados automaticamente, sem repetir a execução."
             )
             render_live(
                 st.empty(), RunTracker.from_events(service.runs.get_events(selected_id)), summary.scenario_id,
@@ -192,10 +207,14 @@ def _executions(service: PipelineService) -> None:
             return
         render_run(
             result, summary, continuations=continuation_trackers(service, group), current=group.latest,
+            incident_status=(
+                incident.status
+                if (incident := service.incidents.get_for_run(selected_id)) is not None else None
+            ),
             show_graph=False,
         )
-        intervention, agents, logs, data, memory = st.tabs([
-            "Intervenção", "Agentes e tokens", "Logs e auditoria", "Dados e regras", "Memória",
+        intervention, agents, logs, data = st.tabs([
+            "Intervenção", "Agentes e tokens", "Logs e auditoria", "Dados e regras",
         ])
         with intervention:
             if service.incidents.get_for_run(selected_id) is None:
@@ -227,11 +246,10 @@ def _executions(service: PipelineService) -> None:
                     else:
                         render_result_details(child)
                         render_data(child)
-        with memory:
-            _memory(service, result.pipeline_id)
 
 
 def _clean_workspace() -> None:
+    page = st.session_state.get("workspace_page", "Execuções")
     try:
         PipelineService().clean()
     except (OSError, ValueError, sqlite3.Error) as error:
@@ -240,6 +258,48 @@ def _clean_workspace() -> None:
         )
         return
     st.session_state.clear()
+    st.session_state["workspace_page"] = page
+    st.session_state[_NEW_RUN_DIALOG_SEEN_KEY] = True
+
+
+@st.dialog("Limpar dados", width="small", dismissible=False)
+def _confirm_clean_dialog() -> None:
+    st.warning(
+        "Limpeza irreversível: apaga os dados, logs, memória, aprovações e relatórios "
+        "da base de controlo, o warehouse e os dados de todas as avaliações na mesma pasta. "
+        "Confirma apenas quando não houver execuções em curso."
+    )
+    st.caption("Os cenários, lotes de exemplo e a origem MCP não são alterados.")
+    cleaning = st.session_state.get("cleanup_in_progress", False)
+    if cleaning:
+        st.markdown(
+            "<style>"
+            ".st-key-confirm_clean_workspace [data-testid='stIconMaterial'] "
+            "{animation:clean-spin 1s linear infinite;}"
+            "@keyframes clean-spin {to {transform:rotate(360deg);}}"
+            "</style>",
+            unsafe_allow_html=True,
+        )
+    if error := st.session_state.pop("clean_dialog_error", None):
+        st.error(error)
+    cancel, confirm = st.columns(2)
+    with cancel:
+        if st.button("Cancelar", key="cancel_clean_workspace", width="stretch", disabled=cleaning):
+            st.session_state.pop("confirm_clean", None)
+            st.rerun()
+    with confirm:
+        if st.button(
+            "Confirmar limpeza", key="confirm_clean_workspace", type="primary", width="stretch",
+            disabled=cleaning, icon=":material/progress_activity:" if cleaning else None,
+        ):
+            st.session_state["cleanup_in_progress"] = True
+            st.rerun()
+    if cleaning:
+        _clean_workspace()
+        if "confirm_clean" in st.session_state:
+            st.session_state.pop("cleanup_in_progress", None)
+            st.session_state["clean_dialog_error"] = st.session_state.pop("execution_error")
+        st.rerun()
 
 
 def main() -> None:
@@ -249,28 +309,15 @@ def main() -> None:
         st.markdown('<div class="studio-label">Data Quality</div>', unsafe_allow_html=True)
         st.title("Studio")
         page = st.radio(
-            "Área de trabalho", ["Execuções", "Avaliação", "Observabilidade"], key="workspace_page",
+            "Área de trabalho", ["Execuções", "Avaliação", "Observabilidade", "Memória"], key="workspace_page",
         )
         st.divider()
         st.caption("Incidentes são investigados automaticamente com agentes (OpenAI).")
         st.caption("Tokens de entrada/saída e modelos utilizados. Sem custos monetários.")
-        st.button("Atualizar", key="refresh_workspace", width="stretch")
         if st.button("Clean", key="clean_workspace", width="stretch"):
             st.session_state["confirm_clean"] = True
-        if st.session_state.get("confirm_clean"):
-            st.warning(
-                "Limpeza irreversível: apaga os dados, logs, memória, aprovações e relatórios "
-                "da base de controlo, o warehouse e os dados de todas as avaliações na mesma pasta. "
-                "Confirma apenas quando não houver execuções em curso."
-            )
-            st.caption("Os cenários, lotes de exemplo e a origem MCP não são alterados.")
-            st.button(
-                "Confirmar limpeza", key="confirm_clean_workspace", on_click=_clean_workspace,
-                type="primary", width="stretch",
-            )
-            if st.button("Cancelar", key="cancel_clean_workspace", width="stretch"):
-                st.session_state.pop("confirm_clean", None)
-                st.rerun()
+    if st.session_state.get("confirm_clean"):
+        _confirm_clean_dialog()
     st.title("Data Quality Studio")
     st.caption("Acompanha cada etapa, dos dados à investigação e à entrega verificada.")
     if "execution_error" in st.session_state:
@@ -284,6 +331,8 @@ def main() -> None:
         render_evaluations(service)
     elif page == "Observabilidade":
         render_observability(service)
+    elif page == "Memória":
+        _memory(service)
     else:
         _executions(service)
 

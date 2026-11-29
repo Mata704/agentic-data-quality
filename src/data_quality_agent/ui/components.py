@@ -126,10 +126,15 @@ def continuation_trackers(
 
 def render_pipeline_graph(
     tracker: RunTracker, continuations: list[tuple[str, RunTracker]] | None = None,
+    *, incident_status: str | None = None,
 ) -> None:
     arrow = '<div aria-hidden="true" style="color:#8794a7;align-self:center;font-weight:700">→</div>'
     stage_order = list(StageName)
     intervention = stage_order.index(StageName.AGENT_INTERVENTION)
+    if incident_status in {"awaiting_correction", "unresolved", "resolved"}:
+        step = next(step for step in tracker.steps if step.stage == StageName.AGENT_INTERVENTION)
+        if step.state == StepState.WAITING:
+            step.state = StepState.SUCCEEDED
 
     def chain(current: RunTracker, index: int) -> str:
         steps = current.steps
@@ -175,7 +180,9 @@ def _monitor_state(
                 if running_action else
                 "Não é possível confirmar o worker neste processo. Se parou, usa a retoma na intervenção.",
             ),
-            "awaiting_correction": ("A aguardar correção", "Consulta a intervenção para saber o próximo passo."),
+            "awaiting_correction": (
+                "Correção manual necessária", "A investigação terminou; corrige o lote para iniciar nova tentativa.",
+            ),
             "unresolved": ("Por resolver", "Consulta o diagnóstico e o próximo passo na intervenção."),
             "analysis_failed": ("Análise interrompida", "Consulta os erros e as opções de retoma."),
             "resolved": ("Incidente resolvido", "O resultado foi confirmado pela verificação determinística."),
@@ -210,8 +217,11 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
     actions = service.actions.list_actions(incident.incident_id) if incident else []
     _, _, initial_live = _monitor_state(service, group, incident, actions)
     primary_id = group.primary.run_id
+    initial_state = (group.latest.status, incident.status if incident is not None else None)
 
-    @st.fragment(run_every=3 if initial_live else None)
+    refresh_interval = 3 if initial_live else 10
+
+    @st.fragment(run_every=refresh_interval)
     def monitor() -> None:
         groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
         current = next((item for item in groups if item.primary.run_id == primary_id), None)
@@ -221,7 +231,8 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
         workflow = service.incidents.get_for_run(primary_id)
         current_actions = service.actions.list_actions(workflow.incident_id) if workflow else []
         title, detail, live = _monitor_state(service, current, workflow, current_actions)
-        if initial_live and not live:
+        current_state = (current.latest.status, workflow.status if workflow is not None else None)
+        if current_state != initial_state or (initial_live and not live):
             st.rerun()
 
         st.markdown(
@@ -230,13 +241,13 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
             f'<div class="studio-detail">{html.escape(detail)}</div></div>',
             unsafe_allow_html=True,
         )
-        st.caption(
-            "Atualização automática a cada 3 segundos enquanto a operação está ativa."
-            if live else "Estado guardado · usa Atualizar para consultar alterações externas."
-        )
+        st.caption(f"Estado consultado automaticamente a cada {refresh_interval} segundos.")
         st.markdown("**Percurso da execução**")
         primary = RunTracker.from_events(service.runs.get_events(primary_id))
-        render_pipeline_graph(primary, continuation_trackers(service, current))
+        render_pipeline_graph(
+            primary, continuation_trackers(service, current),
+            incident_status=workflow.status if workflow is not None else None,
+        )
 
         sessions = [
             session for run_id in current.run_ids for session in service.incidents.list_sessions(run_id)
@@ -290,6 +301,7 @@ def render_live(
 ) -> None:
     primary = tracker
     continuations: list[tuple[str, RunTracker]] = []
+    incident = None
     if service is not None and tracker.events:
         run_id = tracker.events[0].run_id
         incident = service.incidents.get_for_run(run_id)
@@ -307,7 +319,10 @@ def render_live(
         current = tracker.current_step
         st.caption(f"Etapa atual: **{current.label}**" if current else "A concluir a execução…")
         if show_graph:
-            render_pipeline_graph(primary, continuations)
+            render_pipeline_graph(
+                primary, continuations,
+                incident_status=incident.status if incident is not None else None,
+            )
         render_steps(primary)
         for label, child in continuations:
             with st.expander(f"Logs · {label}"):
@@ -355,25 +370,35 @@ def render_run(
     result: PipelineRun, summary: RunSummary, *,
     continuations: list[tuple[str, RunTracker]] | None = None,
     current: RunSummary | None = None,
+    incident_status: str | None = None,
     show_graph: bool = True,
 ) -> None:
     tracker = RunTracker.from_events(result.events)
 
-    st.subheader(f"{_HISTORY_BADGES[current.status if current else summary.status]} — {result.scenario_id}")
+    if continuations and current is not None and current.status == "running":
+        status_label = "🟡 Remediação automática em curso"
+    elif continuations and current is not None and current.status == "succeeded":
+        status_label = "✅ Concluída após remediação"
+    elif continuations and current is not None:
+        status_label = f"{_HISTORY_BADGES[current.status]} após remediação automática"
+    else:
+        status_label = _HISTORY_BADGES[current.status if current else summary.status]
+    st.subheader(f"{status_label} — {result.scenario_id}")
     st.caption(
-        f"Execução `{result.run_id}` · pipeline `{result.pipeline_id}` "
+        f"Tentativa inicial `{result.run_id}` · pipeline `{result.pipeline_id}` "
         f"(versão `{summary.pipeline_version}`) · iniciada {_local_time(summary)} · "
-        f"qualidade {'inicial ' if continuations else ''}`{result.quality_status.value}`"
+        f"qualidade inicial `{result.quality_status.value}`"
     )
     if continuations:
         st.caption(
-            f"Estado atual inclui {len(continuations)} tentativa(s) automática(s). "
-            "Os IDs técnicos mantêm-se na auditoria; o histórico usa a execução principal."
+            f"Tentativa inicial: {_HISTORY_BADGES[summary.status]} · "
+            f"resultado mais recente: {_HISTORY_BADGES[current.status if current else summary.status]} · "
+            f"{len(continuations)} tentativa(s) automática(s)."
         )
         if current is not None:
-            st.caption(f"Qualidade da tentativa atual: `{current.quality_status.value}`.")
+            st.caption(f"Qualidade após remediação: `{current.quality_status.value}`.")
         if show_graph:
-            render_pipeline_graph(tracker, continuations)
+            render_pipeline_graph(tracker, continuations, incident_status=incident_status)
         with st.expander("Métricas e resultado da execução principal"):
             render_result_details(result)
     else:

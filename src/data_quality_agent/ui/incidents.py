@@ -273,6 +273,9 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
         "Corrige o lote, acompanha a investigação ou os pedidos de aprovação. "
         "Solicitante e decisor devem ser diferentes; a confirmação por checkbox não autentica identidades."
     )
+    needs_correction = incident.status in {"awaiting_correction", "unresolved"}
+    if needs_correction:
+        st.info("A investigação terminou. É necessária uma correção manual do lote para iniciar uma nova tentativa.")
     attempts = service.incidents.list_attempts(incident.incident_id)
     with st.expander(f"Tentativas do incidente ({len(attempts)})"):
         st.dataframe(
@@ -375,20 +378,20 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
         st.info("Aguarda a operação em curso antes de submeter outra correção.")
         return
 
-    st.markdown("#### Submeter correção para este incidente")
-    st.caption(
-        "Uma nova tentativa preserva o histórico e as regras originais. "
-        "As falhas sintéticas do cenário não são novamente injetadas. Limite: 1 MB."
-    )
-    with st.form(f"correction_{incident.incident_id}_{latest.run_id}"):
-        uploaded = st.file_uploader("Ficheiro JSON corrigido (opcional)", type=["json"])
-        payload = st.text_area(
-            "Lote corrigido (JSON)",
-            value=json.dumps(latest.input_records, indent=2, ensure_ascii=False), height=240,
-            key=f"corrected_batch_{latest.run_id}",
+    with st.expander("Submeter correção manual", expanded=needs_correction):
+        st.caption(
+            "Uma nova tentativa preserva o histórico e as regras originais. "
+            "As falhas sintéticas do cenário não são novamente injetadas. Limite: 1 MB."
         )
-        reason = st.text_input("Motivo da correção", key=f"correction_reason_{latest.run_id}")
-        submitted = st.form_submit_button("Validar e reprocessar correção", type="primary")
+        with st.form(f"correction_{incident.incident_id}_{latest.run_id}"):
+            uploaded = st.file_uploader("Ficheiro JSON corrigido (opcional)", type=["json"])
+            payload = st.text_area(
+                "Lote corrigido (JSON)",
+                value=json.dumps(latest.input_records, indent=2, ensure_ascii=False), height=240,
+                key=f"corrected_batch_{latest.run_id}",
+            )
+            reason = st.text_input("Motivo da correção", key=f"correction_reason_{latest.run_id}")
+            submitted = st.form_submit_button("Validar e reprocessar correção", type="primary")
     if not submitted:
         return
     try:
