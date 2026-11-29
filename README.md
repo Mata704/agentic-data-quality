@@ -545,21 +545,34 @@ negócio do serviço para a apresentação.
   continuam a ser entradas independentes. A criação de uma execução abre um
   diálogo para manter o histórico visível; o resultado indica separadamente
   a tentativa inicial e o estado após remediação automática.
-- **Acompanhar processo:** estado atual, percurso da execução, passos recentes
-  dos agentes e logs recentes da tentativa atual. O painel consulta o estado
+  Ao terminar, o diálogo mantém o formulário, percurso e logs até o utilizador
+  clicar em **Fechar**; os campos e a submissão ficam desativados.
+  Se a execução ficar bloqueada ou falhar, um alerta vermelho indica as ações disponíveis
+  no separador **Remediação** da página **Execuções**.
+  O percurso mantém-se acima de três separadores: **Execução principal**
+  (resultado, dados e regras iniciais), **Remediação** (investigação, correções,
+  retoma, aprovações e tentativas automáticas) e **Observabilidade** (agentes,
+  tokens, logs e auditoria desta execução e das suas tentativas).
+  Observabilidade não é uma área do menu lateral.
+  Remediação mostra um sinal de aviso quando a execução está bloqueada ou falhou e o incidente
+  ainda não foi resolvido; o aviso desaparece após a resolução.
+- **Acompanhar processo:** estado atual e percurso da execução acima dos separadores.
+  A atividade recente dos agentes e os logs recentes da tentativa atual ficam
+  no início do separador **Observabilidade**, antes do histórico e dos filtros.
+  O painel consulta o estado
   automaticamente a cada três segundos durante operações ativas e a cada dez
   segundos quando está parado. Um worker que não seja reconhecido neste processo
   não é apresentado como confirmado.
 - **Intervenção:** submissão de correções, investigação com agentes, retoma
   de sessões/ações interrompidas, quarentena, pedidos e decisões de aprovação
   de linhas e de thresholds. A correção manual fica agrupada numa secção
-  expansível e é aberta automaticamente quando necessária. As mesmas políticas
-  continuam a ser aplicadas.
+  expansível e é aberta automaticamente quando necessária. Iniciar/repetir a
+  investigação e escolher o modelo OpenAI são opções agrupadas numa secção
+  fechada por omissão. As mesmas políticas continuam a ser aplicadas.
 - **Agentes e tokens:** relatórios, passos, modelos/fornecedores usados,
   tokens de entrada/saída, pedidos e erros, latência por pedido e p50/p95.
   Valores da execução principal e secções expansíveis, fechadas por omissão,
-  por tentativa automática. Os totais gerais ficam em Observabilidade e
-  contam cada pedido uma só vez.
+  por tentativa automática, no separador Observabilidade da execução selecionada.
 - **Logs e auditoria:** timeline de pipeline, agentes e tools com pesquisa,
   filtros de nível/origem e exportação JSON, com secções expansíveis por
   tentativa automática. Mostra também bloqueios e latência das tools.

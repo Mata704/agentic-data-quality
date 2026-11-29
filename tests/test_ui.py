@@ -105,7 +105,9 @@ def test_app_runs_selected_scenarios_and_keeps_their_history(ui_database: Path, 
 
     app.selectbox(key="scenario").select("orders-quality-issues")
     app.button(key="execute_pipeline").click().run()
-    assert not any(widget.key == "scenario" for widget in app.selectbox)
+    assert app.selectbox(key="scenario").disabled is True
+    assert app.session_state["show_new_run_dialog"] is True
+    app.button(key="close_new_run_dialog").click().run()
     app.button(key="new_run").click().run()
     app.selectbox(key="scenario").select("healthy-orders")
     app.button(key="execute_pipeline").click().run()
@@ -113,11 +115,20 @@ def test_app_runs_selected_scenarios_and_keeps_their_history(ui_database: Path, 
     assert not app.exception
     assert app.subheader[0].value == "✅ Concluída — healthy-orders"
     assert len(app.radio(key="selected_run").options) == 2
+    assert [tab.label for tab in app.tabs] == [
+        "Execução principal", "Remediação", "Observabilidade",
+    ]
+    assert "Observabilidade" not in app.radio(key="workspace_page").options
+    assert any(
+        widget.key.startswith("data_view_") for widget in app.tabs[0].selectbox
+    )
+    assert any(metric.label == "Tokens de entrada" for metric in app.tabs[2].metric)
 
     blocked = RunRepository(Database(database)).list_runs(status="blocked")[0]
     app.radio(key="selected_run").set_value(blocked.run_id).run()
 
     assert app.subheader[0].value == "⛔ Bloqueada — orders-quality-issues"
+    assert app.tabs[1].label == "⚠️ Remediação"
     assert any("Regras que falharam" in markdown.value for markdown in app.markdown)
 
     # The history lives in SQLite, so a new browser session sees the same runs.
@@ -138,6 +149,34 @@ def test_new_run_dialog_closes_and_stays_closed_until_requested(ui_database: Pat
 
     app.run()
     assert not any(widget.key == "scenario" for widget in app.selectbox)
+
+
+def test_completed_execution_dialog_waits_for_user_to_close(ui_database: Path) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    app.button(key="execute_pipeline").click().run()
+    service = PipelineService(ui_database)
+    [run] = service.runs.list_runs()
+
+    assert not app.exception
+    assert app.session_state["show_new_run_dialog"] is True
+    assert app.session_state["completed_dialog_run"] == run.run_id
+    assert any(button.key == "close_new_run_dialog" for button in app.button)
+    assert app.button(key="execute_pipeline").disabled is True
+    assert app.selectbox(key="scenario").value == "healthy-orders"
+    assert app.selectbox(key="scenario").disabled is True
+    assert app.selectbox(key="execution_model").disabled is True
+    assert any("studio-node" in item.value for item in app.markdown)
+    assert any(expander.label.startswith("✅ Ingestão") for expander in app.expander)
+    app.run()
+    assert app.session_state["show_new_run_dialog"] is True
+    assert len(service.runs.list_runs()) == 1
+
+    app.button(key="close_new_run_dialog").click().run()
+    assert app.session_state["show_new_run_dialog"] is False
+    assert "completed_dialog_run" not in app.session_state
+    assert app.radio(key="selected_run").value == run.run_id
+    app.button(key="new_run").click().run()
+    assert any(button.key == "execute_pipeline" for button in app.button)
 
 
 def test_missing_agent_configuration_preserves_incident_and_reports_error(
@@ -161,6 +200,34 @@ def test_missing_agent_configuration_preserves_incident_and_reports_error(
     assert any("OPENAI_API_KEY" in error.value for error in app.error)
     assert not any(widget.key == "run_agents" for widget in app.checkbox)
     assert any(button.key == f"analyze_{blocked.run_id}" for button in app.button)
+    investigation = next(
+        expander for expander in app.expander if expander.label == "Iniciar ou repetir investigação"
+    )
+    assert investigation.proto.expanded is False
+    assert investigation.selectbox(key=f"incident_{blocked.run_id}_model").label == "Modelo OpenAI"
+    assert investigation.button(key=f"analyze_{blocked.run_id}").disabled is False
+    remediation = next(tab for tab in app.tabs if tab.label == "⚠️ Remediação")
+    assert remediation.button(key=f"analyze_{blocked.run_id}")
+
+
+@pytest.mark.parametrize("scenario_file", ["quality_issues.json", "source_unavailable.json"])
+def test_completed_dialog_points_to_required_actions(ui_database: Path, scenario_file: str) -> None:
+    service = PipelineService(ui_database)
+    run = service.run(SCENARIOS_DIR / scenario_file)
+    summary = service.runs.get_summary(run.run_id)
+    assert summary.status in {"blocked", "failed"}
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    app.session_state["show_new_run_dialog"] = True
+    app.session_state["completed_dialog_run"] = run.run_id
+    app.run()
+
+    assert not app.exception
+    assert any(
+        "na página **Execuções**" in error.value and "**⚠️ Remediação**" in error.value
+        for error in app.error
+    )
+    assert any("studio-node" in item.value for item in app.markdown)
+    assert app.session_state["show_new_run_dialog"] is True
 
 
 def test_execution_uses_custom_model_for_automatic_investigation(
@@ -222,6 +289,7 @@ def test_frontend_accepts_corrections_for_the_same_incident(ui_database: Path, a
     corrected = service.runs.list_runs()[0]
     assert corrected.status == "succeeded"
     assert service.incidents.get_for_run(corrected.run_id).status == "resolved"
+    assert app.tabs[1].label == "Remediação"
     assert len(service.incidents.list_attempts(original.run_id)) == 3
     assert any("Incidente resolvido" in success.value for success in app.success)
 
@@ -498,6 +566,13 @@ def test_monitor_shows_background_action_agent_steps_and_final_result(
         assert any("À espera da ação automática" in item.value for item in app.markdown)
         assert any("Estado consultado automaticamente a cada 3 segundos" in item.value for item in app.caption)
         assert any("Atividade recente dos agentes" == item.label for item in app.expander)
+        observability = next(tab for tab in app.tabs if tab.label == "Observabilidade")
+        recent_labels = {"Atividade recente dos agentes", "Logs recentes da tentativa atual"}
+        assert recent_labels.issubset({expander.label for expander in observability.expander})
+        assert all(
+            expander in observability.expander
+            for expander in app.expander if expander.label in recent_labels
+        )
         assert any("Remediation" in item.value for item in app.caption)
         assert any("quarantine_failed_records" in item.value for item in app.text)
         assert not any(widget.key == "evaluation_cases" for widget in app.multiselect)
@@ -529,6 +604,12 @@ def test_ui_displays_recorded_tokens_and_filterable_logs(ui_database: Path) -> N
     metrics = {metric.label: metric.value for metric in app.metric}
     assert metrics["Tokens de entrada"] == "37"
     assert metrics["Tokens de saída"] == "11"
+    unrelated = service.run(SCENARIOS_DIR / "healthy.json")
+    TelemetryRepository(service.database).record(ModelCall(
+        session_id=None, run_id=unrelated.run_id, agent="quality", model_name="unrelated-model",
+        provider="test", started_at=unrelated.events[0].timestamp, duration_ms=1,
+        outcome="ok", input_tokens=999, output_tokens=999,
+    ))
     TelemetryRepository(service.database).record(ModelCall(
         session_id=None, run_id=result.run_id, agent="quality", model_name="offline-example",
         provider="test", started_at=result.events[0].timestamp, duration_ms=200,
@@ -541,9 +622,11 @@ def test_ui_displays_recorded_tokens_and_filterable_logs(ui_database: Path) -> N
     assert metrics["Pedidos com erro"] == "1"
     app.text_input(key=f"log_query_{result.run_id}").set_value("no-matching-event").run()
     assert any("0 de" in caption.value for caption in app.caption)
-    app.radio(key="workspace_page").set_value("Observabilidade").run()
-    assert not app.exception
-    assert app.multiselect(key="metrics_models").options == ["offline-example"]
+    observability = next(tab for tab in app.tabs if tab.label == "Observabilidade")
+    assert observability.metric[0].value == "≥ 37"
+    assert not any(
+        "unrelated-model" in str(table.value) for table in observability.dataframe
+    )
 
 
 def test_rule_change_ui_switches_threshold_before_submission(ui_database: Path) -> None:
@@ -679,14 +762,14 @@ def test_ui_clean_requires_confirmation_and_resets_the_screen(ui_database: Path,
     assert len(service.runs.list_runs()) == 2
     assert not any(button.key == "confirm_clean_workspace" for button in app.button)
     app.session_state["stale_context"] = "Discard this state."
-    app.radio(key="workspace_page").set_value("Observabilidade").run()
+    app.radio(key="workspace_page").set_value("Memória").run()
     app.button(key="clean_workspace").click().run()
     app.button(key="confirm_clean_workspace").click().run()
 
     assert not app.exception
     assert not app.error
     assert service.runs.list_runs() == []
-    assert app.radio(key="workspace_page").value == "Observabilidade"
+    assert app.radio(key="workspace_page").value == "Memória"
     assert not any(widget.key == "run_agents" for widget in app.checkbox)
     assert "database" not in app.session_state
     assert "stale_context" not in app.session_state
@@ -818,6 +901,7 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     assert len(app.radio(key="selected_run").options) == 1
     assert app.radio(key="selected_run").value == primary
     assert app.subheader[0].value == "✅ Concluída após remediação — orders-few-invalid"
+    assert app.tabs[1].label == "Remediação"
     assert any("Tentativa inicial: ⛔ Bloqueada" in caption.value for caption in app.caption)
     assert any("resultado mais recente: ✅ Concluída" in caption.value for caption in app.caption)
     graph = next(markdown.value for markdown in app.markdown if 'aria-label="Tentativa automática 1"' in markdown.value)
@@ -830,6 +914,15 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     ):
         expander = next(expander for expander in app.expander if expander.label == label)
         assert expander.proto.expanded is False
+    remediation = next(tab for tab in app.tabs if tab.label == "Remediação")
+    assert not any(
+        button.key.startswith(("analyze_", "recover_", "resume_"))
+        for button in remediation.button
+    )
+    assert any(
+        expander.label == "Dados e métricas · Tentativa automática 1"
+        for expander in remediation.expander
+    )
     app.session_state["next_selected_run"] = child
     app.run()
     assert app.radio(key="selected_run").value == primary
@@ -854,7 +947,7 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
         assert call.input_tokens is not None
         totals[call.run_id] += call.input_tokens
     app.run()
-    agents_tab = next(tab for tab in app.tabs if tab.label == "Agentes e tokens")
+    agents_tab = next(tab for tab in app.tabs if tab.label == "Observabilidade")
     assert agents_tab.metric[0].value == f"{totals[primary]:,}".replace(",", " ")
     child_agents = next(
         expander for expander in agents_tab.expander
@@ -869,14 +962,9 @@ def test_agent_created_attempt_is_inline_and_has_separate_collapsible_telemetry(
     assert set(rows["Execução"]) == {child}
     assert any("secondary-only-marker" in message for message in rows["Mensagem"])
     app.text_input(key=f"log_query_{primary}").set_value("secondary-only-marker").run()
-    logs_tab = next(tab for tab in app.tabs if tab.label == "Logs e auditoria")
+    logs_tab = next(tab for tab in app.tabs if tab.label == "Observabilidade")
     assert any(caption.value.startswith("0 de") for caption in logs_tab.caption)
-    app.session_state["global_log_runs"] = [child]
-    app.radio(key="workspace_page").set_value("Observabilidade").run()
-    assert not app.exception
-    assert app.metric[0].value == f"{sum(totals.values()):,}".replace(",", " ")
-    assert len(app.multiselect(key="global_log_runs").options) == 1
-    assert app.multiselect(key="global_log_runs").value == [primary]
+    assert "Observabilidade" not in app.radio(key="workspace_page").options
 
 
 @pytest.mark.parametrize("status", ["running", "failed"])
@@ -904,6 +992,7 @@ def test_unfinished_and_failed_automatic_attempts_stay_in_the_primary_history_it
         "🟡 Remediação automática em curso" if status == "running"
         else "❌ Falhou após remediação automática"
     )
+    assert app.tabs[1].label == ("Remediação" if status == "running" else "⚠️ Remediação")
     child_data = next(
         expander for expander in app.expander
         if expander.label == "Dados e métricas · Tentativa automática 1"

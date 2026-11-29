@@ -314,62 +314,63 @@ def render_incident(service: PipelineService, result: PipelineRun) -> None:
         sessions[-1].selected_model if sessions and sessions[-1].error ==
         "Investigation interrupted; explicitly resumed by an operator." else None
     )
-    if retained_model:
-        st.caption(f"Modelo da investigação em retoma: `{retained_model.removeprefix('openai:')}`")
-        model_name = retained_model.removeprefix("openai:")
-    else:
-        model_name = select_model(
-            key=f"incident_{incident.incident_id}",
-            require_choice=completed_action_session is not None or (
-                bool(sessions) and sessions[-1].error ==
-                "Investigation interrupted; explicitly resumed by an operator."
-            ),
-        )
-    if (
-        incident.status == "waiting_for_action" and completed_action_session is not None
-        and not any(service.is_action_in_flight(action.action_id)
-                    for action in service.actions.list_actions(incident.incident_id))
-    ):
-        if st.button("Retomar análise após ação concluída", key=f"resume_result_{incident.incident_id}"):
-            try:
-                service.analyze(latest.run_id, configured_model(model_name))
-            except (AgentExecutionError, OSError, ValueError) as error:
-                st.error(str(error))
-            else:
-                st.rerun()
-
-    if incident.status == "investigating" and any(
-        session.status == "running"
-        for attempt in attempts
-        for session in service.incidents.list_sessions(attempt.run_id)
-    ):
-        if st.button("Retomar investigação interrompida", key=f"recover_session_{incident.incident_id}"):
-            try:
-                service.recover_stale_investigation(incident.incident_id)
-            except PolicyDenied as error:
-                st.error(str(error))
-            else:
-                st.rerun()
-
     busy = incident.status in ("investigating", "correcting", "waiting_for_action")
     if incident.status == "resolved":
         st.success("Incidente resolvido: o lote passou nas regras e o carregamento foi verificado.")
         return
 
-    if st.button("Iniciar ou repetir investigação", disabled=busy, key=f"analyze_{incident.incident_id}"):
-        try:
-            service.analyze(
-                latest.run_id, configured_model(model_name),
-                on_event=_progress(service, "Investigação do incidente", latest.events),
+    with st.expander("Iniciar ou repetir investigação", expanded=False):
+        if retained_model:
+            st.caption(f"Modelo da investigação em retoma: `{retained_model.removeprefix('openai:')}`")
+            model_name = retained_model.removeprefix("openai:")
+        else:
+            model_name = select_model(
+                key=f"incident_{incident.incident_id}",
+                require_choice=completed_action_session is not None or (
+                    bool(sessions) and sessions[-1].error ==
+                    "Investigation interrupted; explicitly resumed by an operator."
+                ),
             )
-        except AgentExecutionError as error:
-            st.session_state["execution_error"] = str(error)
-        except (OSError, ValueError) as error:
-            st.error(str(error))
-            return
-        current = service.incidents.get_for_run(latest.run_id)
-        st.session_state[NEXT_SELECTION_KEY] = current.latest_run_id if current else latest.run_id
-        st.rerun()
+        if (
+            incident.status == "waiting_for_action" and completed_action_session is not None
+            and not any(service.is_action_in_flight(action.action_id)
+                        for action in service.actions.list_actions(incident.incident_id))
+        ):
+            if st.button("Retomar análise após ação concluída", key=f"resume_result_{incident.incident_id}"):
+                try:
+                    service.analyze(latest.run_id, configured_model(model_name))
+                except (AgentExecutionError, OSError, ValueError) as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
+
+        if incident.status == "investigating" and any(
+            session.status == "running"
+            for attempt in attempts
+            for session in service.incidents.list_sessions(attempt.run_id)
+        ):
+            if st.button("Retomar investigação interrompida", key=f"recover_session_{incident.incident_id}"):
+                try:
+                    service.recover_stale_investigation(incident.incident_id)
+                except PolicyDenied as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
+
+        if st.button("Iniciar ou repetir investigação", disabled=busy, key=f"analyze_{incident.incident_id}"):
+            try:
+                service.analyze(
+                    latest.run_id, configured_model(model_name),
+                    on_event=_progress(service, "Investigação do incidente", latest.events),
+                )
+            except AgentExecutionError as error:
+                st.session_state["execution_error"] = str(error)
+            except (OSError, ValueError) as error:
+                st.error(str(error))
+                return
+            current = service.incidents.get_for_run(latest.run_id)
+            st.session_state[NEXT_SELECTION_KEY] = current.latest_run_id if current else latest.run_id
+            st.rerun()
 
     if latest.pipeline_status == PipelineStatus.SUCCEEDED:
         st.info("O lote já foi carregado. Repete apenas a investigação/verificação, sem duplicar a entrega.")

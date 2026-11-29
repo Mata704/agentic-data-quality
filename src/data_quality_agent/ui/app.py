@@ -19,17 +19,19 @@ from data_quality_agent.simulator.models import PipelineEvent, Scenario
 from data_quality_agent.ui.components import (
     NEXT_SELECTION_KEY, SELECTED_KEY, apply_theme, continuation_trackers, render_data,
     render_activity_monitor, render_history, render_live, render_result_details, render_run, select_model,
+    render_recent_activity,
 )
 from data_quality_agent.ui.evaluations import render_evaluations
 from data_quality_agent.ui.incidents import render_incident
 from data_quality_agent.ui.observability import (
-    render_group_agents, render_group_logs, render_observability,
+    render_group_agents, render_group_logs,
 )
 from data_quality_agent.ui.view_model import RunTracker, group_runs
 
 DEFAULT_SCENARIO = "healthy-orders"
 _NEW_RUN_DIALOG_KEY = "show_new_run_dialog"
 _NEW_RUN_DIALOG_SEEN_KEY = "new_run_dialog_seen"
+_COMPLETED_DIALOG_RUN_KEY = "completed_dialog_run"
 
 
 def load_scenarios() -> dict[str, tuple[Path, Scenario]]:
@@ -59,7 +61,7 @@ def execute_run(
     except (OSError, ValueError) as error:
         st.error(f"A execução não terminou: {error}")
         return
-    st.session_state[_NEW_RUN_DIALOG_KEY] = False
+    st.session_state[_COMPLETED_DIALOG_RUN_KEY] = result.run_id
     st.session_state[NEXT_SELECTION_KEY] = result.run_id
     if result.incident is not None:
         try:
@@ -69,17 +71,19 @@ def execute_run(
     st.rerun()
 
 
-@st.dialog("Nova execução", width="large", dismissible=False)
-def _new_run_dialog(service: PipelineService) -> None:
-    model_name = select_model(key="execution")
+def _new_run_form(service: PipelineService) -> None:
+    completed_run_id = st.session_state.get(_COMPLETED_DIALOG_RUN_KEY)
+    completed = completed_run_id is not None
+    model_name = select_model(key="execution", disabled=completed)
     mode = st.radio(
         "Origem dos dados", ["Cenário de exemplo", "Lote próprio"], horizontal=True, key="input_mode",
+        disabled=completed,
     )
     payload = None
     uploaded = None
     if mode == "Cenário de exemplo":
         scenarios = load_scenarios()
-        scenario_id = st.selectbox("Cenário", options=list(scenarios), key="scenario")
+        scenario_id = st.selectbox("Cenário", options=list(scenarios), key="scenario", disabled=completed)
         _, scenario = scenarios[scenario_id]
         st.caption(scenario.description)
         if scenario.faults:
@@ -95,12 +99,17 @@ def _new_run_dialog(service: PipelineService) -> None:
         )
     with st.form("start_pipeline"):
         if mode == "Lote próprio":
-            uploaded = st.file_uploader("Lote JSON", type=["json"], key="new_batch_upload")
+            uploaded = st.file_uploader(
+                "Lote JSON", type=["json"], key="new_batch_upload", disabled=completed,
+            )
             payload = st.text_area(
                 "Ou cola o lote JSON", value="[]", height=140, key="new_batch_json",
                 help="Lista de objetos com order_id, customer_id, amount e status. O ficheiro tem prioridade.",
+                disabled=completed,
             )
-        submitted = st.form_submit_button("▶ Executar pipeline", type="primary", key="execute_pipeline")
+        submitted = st.form_submit_button(
+            "▶ Executar pipeline", type="primary", key="execute_pipeline", disabled=completed,
+        )
     if submitted:
         if uploaded is not None:
             if uploaded.size > MAX_BATCH_BYTES:
@@ -112,8 +121,36 @@ def _new_run_dialog(service: PipelineService) -> None:
                 st.error("O ficheiro deve estar codificado em UTF-8.")
                 return
         execute_run(scenario, service, model_name, payload)
+    if completed_run_id is not None:
+        events = service.runs.get_events(completed_run_id)
+        if not events:
+            st.error("O resultado da execução já não está disponível.")
+        else:
+            incident = service.incidents.get_for_run(completed_run_id)
+            current = service.runs.get_summary(incident.latest_run_id if incident else completed_run_id)
+            if (
+                current is not None and current.status in {"blocked", "failed"}
+                and (incident is None or incident.status != "resolved")
+            ):
+                state = "está bloqueada" if current.status == "blocked" else "falhou"
+                st.error(
+                    f"**A execução {state}.** "
+                    "Fecha esta janela e, na página **Execuções**, abre o separador "
+                    "**⚠️ Remediação** desta execução para consultar as ações que precisas de tomar "
+                    "(investigação, correção ou aprovações)."
+                )
+            render_live(
+                st.empty(), RunTracker.from_events(events), scenario.scenario_id,
+                service=service, completed=True,
+            )
+
+
+@st.dialog("Nova execução", width="large", dismissible=False)
+def _new_run_dialog(service: PipelineService) -> None:
+    _new_run_form(service)
     if st.button("Fechar", key="close_new_run_dialog"):
         st.session_state[_NEW_RUN_DIALOG_KEY] = False
+        st.session_state.pop(_COMPLETED_DIALOG_RUN_KEY, None)
         st.rerun()
 
 
@@ -172,6 +209,7 @@ def _memory(service: PipelineService) -> None:
 def _executions(service: PipelineService) -> None:
     groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
     if st.button("＋ Nova execução", key="new_run", type="primary"):
+        st.session_state.pop(_COMPLETED_DIALOG_RUN_KEY, None)
         st.session_state[_NEW_RUN_DIALOG_KEY] = True
     if not groups and not st.session_state.get(_NEW_RUN_DIALOG_SEEN_KEY):
         st.session_state[_NEW_RUN_DIALOG_SEEN_KEY] = True
@@ -190,53 +228,47 @@ def _executions(service: PipelineService) -> None:
         group = next(group for group in groups if group.primary.run_id == selected_id)
         summary = group.primary
         render_activity_monitor(service, group)
-        if summary.status == "running":
-            st.warning(
-                "Esta execução ainda não tem resultado final: pode estar em curso ou ter sido interrompida. "
-                "O estado e os logs são consultados automaticamente, sem repetir a execução."
-            )
-            render_live(
-                st.empty(), RunTracker.from_events(service.runs.get_events(selected_id)), summary.scenario_id,
-                service=service, show_graph=False,
-            )
-            render_group_logs(service, group, key=selected_id)
-            return
         result = service.runs.get_run(selected_id)
-        if result is None:
-            st.error("A execução selecionada não está disponível.")
-            return
-        render_run(
-            result, summary, continuations=continuation_trackers(service, group), current=group.latest,
-            incident_status=(
-                incident.status
-                if (incident := service.incidents.get_for_run(selected_id)) is not None else None
-            ),
-            show_graph=False,
+        incident = service.incidents.get_for_run(selected_id)
+        remediation_label = (
+            "⚠️ Remediação"
+            if group.status in {"blocked", "failed"} and (incident is None or incident.status != "resolved")
+            else "Remediação"
         )
-        intervention, agents, logs, data = st.tabs([
-            "Intervenção", "Agentes e tokens", "Logs e auditoria", "Dados e regras",
+        principal, remediation, observability = st.tabs([
+            "Execução principal", remediation_label, "Observabilidade",
         ])
-        with intervention:
-            if service.incidents.get_for_run(selected_id) is None:
+        with principal:
+            if summary.status == "running":
+                st.warning(
+                    "Esta execução ainda não tem resultado final: pode estar em curso ou ter sido interrompida. "
+                    "O estado e os logs são consultados automaticamente, sem repetir a execução."
+                )
+                render_live(
+                    st.empty(), RunTracker.from_events(service.runs.get_events(selected_id)), summary.scenario_id,
+                    service=service, show_graph=False,
+                )
+            elif result is None:
+                st.error("A execução selecionada não está disponível.")
+            else:
+                render_run(
+                    result, summary, continuations=continuation_trackers(service, group), current=group.latest,
+                    show_graph=False,
+                )
+                render_data(result)
+                pipeline = service.runs.get_pipeline(result.pipeline_id, summary.pipeline_version)
+                with st.expander("Regras desta execução"):
+                    if pipeline is not None:
+                        st.json(pipeline.model_dump(mode="json"))
+                    else:
+                        st.error("A definição histórica desta execução não foi encontrada.")
+        with remediation:
+            if result is None:
+                st.info("A remediação fica disponível após o resultado da execução principal.")
+            elif incident is None:
                 st.success("Sem incidente. A qualidade passou e a entrega foi verificada.")
             else:
                 render_incident(service, result)
-        with agents:
-            st.caption(
-                "Consumo por tentativa. As continuações da mesma investigação podem ter pedidos "
-                "atribuídos a tentativas diferentes; os totais gerais estão em Observabilidade."
-            )
-            render_group_agents(service, group, key=selected_id)
-        with logs:
-            render_group_logs(service, group, key=selected_id)
-        with data:
-            render_data(result)
-            pipeline = service.runs.get_pipeline(result.pipeline_id, summary.pipeline_version)
-            with st.expander("Regras desta execução"):
-                if pipeline is not None:
-                    st.json(pipeline.model_dump(mode="json"))
-                else:
-                    st.error("A definição histórica desta execução não foi encontrada.")
             for index, secondary in enumerate(group.secondary, start=1):
                 with st.expander(f"Dados e métricas · Tentativa automática {index}"):
                     st.caption(f"ID técnico: `{secondary.run_id}` · estado `{secondary.status}`")
@@ -246,6 +278,14 @@ def _executions(service: PipelineService) -> None:
                     else:
                         render_result_details(child)
                         render_data(child)
+        with observability:
+            render_recent_activity(service, group)
+            st.caption(
+                "Agentes, tokens, logs e auditoria apenas desta execução e das suas tentativas automáticas. "
+                "O consumo e os registos estão separados por tentativa."
+            )
+            render_group_agents(service, group, key=selected_id)
+            render_group_logs(service, group, key=selected_id)
 
 
 def _clean_workspace() -> None:
@@ -308,8 +348,10 @@ def main() -> None:
     with st.sidebar:
         st.markdown('<div class="studio-label">Data Quality</div>', unsafe_allow_html=True)
         st.title("Studio")
+        if st.session_state.get("workspace_page") == "Observabilidade":
+            st.session_state["workspace_page"] = "Execuções"
         page = st.radio(
-            "Área de trabalho", ["Execuções", "Avaliação", "Observabilidade", "Memória"], key="workspace_page",
+            "Área de trabalho", ["Execuções", "Avaliação", "Memória"], key="workspace_page",
         )
         st.divider()
         st.caption("Incidentes são investigados automaticamente com agentes (OpenAI).")
@@ -329,8 +371,6 @@ def main() -> None:
         return
     if page == "Avaliação":
         render_evaluations(service)
-    elif page == "Observabilidade":
-        render_observability(service)
     elif page == "Memória":
         _memory(service)
     else:

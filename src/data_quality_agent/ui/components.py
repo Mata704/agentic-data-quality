@@ -42,13 +42,13 @@ _GRAPH_COLORS = {
 }
 
 
-def select_model(*, key: str, require_choice: bool = False) -> str:
+def select_model(*, key: str, require_choice: bool = False, disabled: bool = False) -> str:
     selected = st.selectbox(
         "Modelo OpenAI", [*SUGGESTED_MODELS, "Outro"],
-        index=None if require_choice else 0, key=f"{key}_model",
+        index=None if require_choice else 0, key=f"{key}_model", disabled=disabled,
     )
     if selected == "Outro":
-        return st.text_input("Identificador do modelo", key=f"{key}_custom_model")
+        return st.text_input("Identificador do modelo", key=f"{key}_custom_model", disabled=disabled)
     return selected or ""
 
 
@@ -249,6 +249,22 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
             incident_status=workflow.status if workflow is not None else None,
         )
 
+    monitor()
+
+
+def render_recent_activity(service: PipelineService, group: RunGroup) -> None:
+    incident = service.incidents.get_for_run(group.primary.run_id)
+    actions = service.actions.list_actions(incident.incident_id) if incident else []
+    _, _, live = _monitor_state(service, group, incident, actions)
+    primary_id = group.primary.run_id
+
+    @st.fragment(run_every=3 if live else 10)
+    def recent_activity() -> None:
+        groups = group_runs(service.runs.list_runs(limit=None), service.actions.list_actions())
+        current = next((item for item in groups if item.primary.run_id == primary_id), None)
+        if current is None:
+            st.warning("A execução já não está disponível.")
+            return
         sessions = [
             session for run_id in current.run_ids for session in service.incidents.list_sessions(run_id)
         ]
@@ -270,7 +286,7 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
                         f"{roles.get(step.agent, step.agent)} · {kinds.get(step.kind, step.kind)}"
                     )
                     st.text(_step_summary(step)[:300])
-                st.caption("Histórico completo em Agentes e tokens e em Logs e auditoria.")
+                st.caption("Histórico completo nas secções abaixo.")
 
         events = service.runs.get_events(current.latest.run_id)
         logs = [event for event in events if event.kind.value == "log"]
@@ -279,9 +295,9 @@ def render_activity_monitor(service: PipelineService, group: RunGroup) -> None:
                 st.code("\n".join(format_log_line(event) for event in logs[-5:]), language=None)
             else:
                 st.caption("Ainda não há logs nesta tentativa.")
-            st.caption("Para filtros, auditoria e exportação, abre Logs e auditoria.")
+            st.caption("Filtros, auditoria e exportação nas secções abaixo.")
 
-    monitor()
+    recent_activity()
 
 
 def render_steps(tracker: RunTracker) -> None:
@@ -297,7 +313,7 @@ def render_steps(tracker: RunTracker) -> None:
 
 def render_live(
     placeholder: Any, tracker: RunTracker, scenario_id: str, *, service: PipelineService | None = None,
-    show_graph: bool = True,
+    show_graph: bool = True, completed: bool = False,
 ) -> None:
     primary = tracker
     continuations: list[tuple[str, RunTracker]] = []
@@ -315,9 +331,15 @@ def render_live(
                 primary = RunTracker.from_events(service.runs.get_events(group.primary.run_id))
             continuations = continuation_trackers(service, group)
     with placeholder.container():
-        st.subheader(f"🟡 Em execução — {scenario_id}")
+        if completed:
+            st.markdown(f"### Execução terminada — {scenario_id}")
+        else:
+            st.subheader(f"🟡 Em execução — {scenario_id}")
         current = tracker.current_step
-        st.caption(f"Etapa atual: **{current.label}**" if current else "A concluir a execução…")
+        if completed:
+            st.caption("O percurso e os logs ficam disponíveis até fechares esta janela.")
+        else:
+            st.caption(f"Etapa atual: **{current.label}**" if current else "A concluir a execução…")
         if show_graph:
             render_pipeline_graph(
                 primary, continuations,
